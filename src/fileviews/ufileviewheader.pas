@@ -106,6 +106,7 @@ const
 procedure TFileViewHeader.PathEditExit(Sender: TObject);
 begin
   FPathEdit.Visible := False;
+  UpdatePathLabel;
 end;
 
 procedure TFileViewHeader.PathLabelClick(Sender: TObject);
@@ -245,6 +246,7 @@ end;
 procedure TFileViewHeader.onKeyESCAPE(Sender: TObject);
 begin
   FPathEdit.Visible:=False;
+  UpdatePathLabel;
   FFileView.SetFocus;
 end;
 
@@ -269,6 +271,7 @@ begin
     FFileView.SetActiveFile(ExtractFileName(NewPath));
   end;
   FPathEdit.Visible := False;
+  UpdatePathLabel;
   FFileView.SetFocus;
 end;
 
@@ -371,7 +374,13 @@ end;
 
 procedure TFileViewHeader.UpdatePathLabel;
 begin
-  FPathLabel.Caption := MinimizeFilePath(FFileView.CurrentPath, FPathLabel.Canvas, FPathLabel.Width);
+  // Some Qt styles (e.g. Kvantum) don't paint the background of a frameless
+  // line edit, so the label text would show through the path edit, leaving
+  // the path visibly doubled. Keep the label empty while editing.
+  if FPathEdit.Visible then
+    FPathLabel.Caption := ''
+  else
+    FPathLabel.Caption := MinimizeFilePath(FFileView.CurrentPath, FPathLabel.Canvas, FPathLabel.Width);
 end;
 
 procedure TFileViewHeader.UpdateColor;
@@ -392,8 +401,13 @@ begin
   with FPathLabel do
   begin
     FPathEdit.SetBounds(Left, Top, Width, Height);
+    // Use the path bar colors, so the text stays readable whether or not
+    // the Qt style paints the edit background.
+    FPathEdit.Color := Color;
+    FPathEdit.Font.Color := Font.Color;
     FPathEdit.Text := FFileView.CurrentPath;
     FPathEdit.Visible := True;
+    UpdatePathLabel;
     FPathEdit.SetFocus;
   end;
 end;
