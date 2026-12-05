@@ -40,7 +40,10 @@ Check these first on the next merge (`git diff origin/master -- <file>`).
   drop into expanded rows in `ufileviewwithmainctrl.pas`, the action and
   menu entry in `src/fmain.{pas,lfm,lrj}`, `cm_TreeFileView` in
   `src/umaincommands.pas`, two entries in every `language/*.po`,
-  `TREEVIEW_PLAN.md`.
+  `TREEVIEW_PLAN.md`. Added after the merge for WFX (SFTP) tree rows:
+  `NeedsReload` and a virtual `CloneSelectedOrActiveFiles` in `ufileview.pas`,
+  `cm_View` (`cursor`) and `cm_Edit` rooting the file list at the file own
+  directory in `src/umaincommands.pas`, and `tests/treeview_wfx_*`.
 - **Qt6/Wayland:** asynchronous drop in `src/fmain.pas`, no hints in
   `src/foptions.{pas,lfm}`, doubled text in `src/ftreeviewmenu.{pas,lfm}`
   and `src/fileviews/ufileviewheader.pas` (Kvantum).

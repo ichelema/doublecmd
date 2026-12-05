@@ -207,3 +207,56 @@ chiudere quello in produzione prima). Deploy: copia del solo binario su
 - **~800-1200 righe** nuove, quasi tutte in `utreefileview.pas`
 - **6-9 giorni** di lavoro effettivo distribuiti sulle 6 fasi
 - Rischio concentrato in fase 2 (modello) e fase 4 (operazioni file)
+
+## 7. Estensione ai plugin WFX (SFTP), 05/12/2026
+
+**Problema.** Con una connessione SFTP del plugin FTP (`ftp.wfx` con
+`OpenSSH=1`) il pannello usa `TWfxPluginFileSource`. `IsExpandable` accettava
+solo `TFileSystemFileSource` (fase 5: "primo rilascio solo filesystem reale"),
+quindi il triangolo non compariva.
+
+**Modifiche.**
+
+- `utreefileview.pas`, `IsExpandable`: espansione anche su
+  `TWfxPluginFileSource` (tutti i plugin WFX). GIO, archivi e gli altri file
+  source virtuali restano esclusi.
+- `utreefileview.pas`, `CloneSelectedOrActiveFiles`: senza accesso diretto,
+  se tutti i file stanno nella stessa cartella espansa, la radice della lista
+  diventa quella cartella.
+- `utreefileview.pas`, `NeedsReload`: il reload di una cartella espansa
+  ricarica la vista, che poi ri-espande l'albero.
+- `ufileview.pas`: `CloneSelectedOrActiveFiles` virtuale; nuovo hook virtuale
+  `NeedsReload`, usato da `Reload(PathsToReload)`.
+- `umaincommands.pas`: `cm_Edit` tiene solo il primo file (l'unico che
+  l'editor apre) con la radice nella sua cartella; `cm_View` con `cursor` usa
+  la cartella del file.
+
+**Perché funziona.**
+
+- Le operazioni WFX (copia, spostamento, copia verso il disco, cancellazione,
+  execute) usano il percorso di ogni file. La copia mette ogni file in
+  `TargetPath + Name`, come sul disco locale.
+- Double Commander esegue già il listing WFX nel thread principale
+  (`fspListOnMainThread`), quindi l'espansione sincrona non cambia il modello
+  di thread. Con una rete lenta la GUI aspetta il listing, come quando Double
+  Commander apre una cartella WFX.
+- Nel plugin FTP le connessioni alla radice hanno `FILE_ATTRIBUTE_VOLUME` e non
+  sono cartelle: alla radice del plugin non compare nessun triangolo.
+- F3, F4 e Pack copiano i file remoti in una cartella temporanea come
+  `TempRoot + Name` e li rimappano con `ChangeFileListRoot` a partire dal
+  percorso della lista. Con la radice nella cartella del file la mappatura
+  coincide. Con F4 il file modificato torna nella sua cartella sul server.
+- WFX non ha watcher: un'operazione ricarica solo la cartella che tocca.
+  `NeedsReload` ricarica l'albero quando quella cartella è espansa.
+
+**Limiti noti.**
+
+- File remoti selezionati in cartelle diverse con F3, Pack o tool esterni
+  (`%p`): la copia temporanea non trova i file delle sottocartelle. Double
+  Commander non scrive niente sul server; il viewer o il tool segnala un file
+  mancante.
+- Le modifiche fatte da altri client sul server compaiono solo con `Ctrl+R`.
+
+**Test.** `tests/treeview_wfx_regression.lpr` con il plugin di test
+`tests/treeview_wfx_plugin.lpr`: l'intestazione del test riporta i comandi di
+build e di esecuzione.

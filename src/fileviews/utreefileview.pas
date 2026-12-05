@@ -34,6 +34,7 @@ type
     procedure DisplayFileListChanged; override;
     procedure DoHandleKeyDown(var Key: Word; Shift: TShiftState); override;
     function calcFileHashKey(const FileName, APath: String): String; override;
+    function NeedsReload(const APath: String): Boolean; override;
     procedure CreateDefault(AOwner: TWinControl); override;
     procedure DecorateIconCell(ACanvas: TCanvas; AFile: TDisplayFile; var CellRect: TRect); override;
     procedure MainControlMouseDown(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
@@ -42,6 +43,7 @@ type
   public
     destructor Destroy; override;
     function CloneSelectedFiles: TFiles; override;
+    function CloneSelectedOrActiveFiles: TFiles; override;
     procedure ChangePathToChild(const aFile: TFile); override;
     function Clone(NewParent: TWinControl): TColumnsFileView; override;
     procedure CloneTo(FileView: TFileView); override;
@@ -53,7 +55,7 @@ implementation
 uses
   Math, LCLType, uGlobs, uFileSource, uFileSystemFileSource, uFileSourceListOperation,
   uFileSourceOperationTypes, uFileSourceOperation, uFileSourceProperty,
-  uFileViewWorker, uFileSorting, uFileSourceWatcher;
+  uFileViewWorker, uFileSorting, uFileSourceWatcher, uWfxPluginFileSource;
 
 { TTreeFileView }
 
@@ -113,6 +115,15 @@ begin
   Result := ExcludeTrailingPathDelimiter(IncludeTrailingPathDelimiter(APath) + FileName);
 end;
 
+function TTreeFileView.NeedsReload(const APath: String): Boolean;
+begin
+  // Without a watcher (WFX) an operation inside an expanded directory
+  // reloads just that directory: reload the view, which re-expands it.
+  Result := inherited NeedsReload(APath) or
+            (Assigned(FExpandedPaths) and
+             (FExpandedPaths.IndexOf(ExcludeTrailingPathDelimiter(APath)) >= 0));
+end;
+
 function TTreeFileView.ExpanderWidth: Integer;
 begin
   Result := Max(gIconsSize, 12);
@@ -132,9 +143,13 @@ end;
 
 function TTreeFileView.IsExpandable(AFile: TDisplayFile): Boolean;
 begin
+  // Local disk and WFX plugins (SFTP via the FTP plugin): their file
+  // operations take each file with its own path. Archives, GIO and the
+  // other virtual file sources keep the plain columns behavior.
   Result := (AFile.FSFile.IsDirectory or AFile.FSFile.IsLinkToDirectory) and
             (AFile.FSFile.Name <> '..') and
-            FileSource.IsClass(TFileSystemFileSource);  // real filesystem only for now
+            (FileSource.IsClass(TFileSystemFileSource) or
+             FileSource.IsClass(TWfxPluginFileSource));
 end;
 
 function TTreeFileView.IsExpanded(AFile: TDisplayFile): Boolean;
@@ -487,6 +502,23 @@ begin
     if Covered then
       Result.Delete(I);
   end;
+end;
+
+function TTreeFileView.CloneSelectedOrActiveFiles: TFiles;
+var
+  I: Integer;
+  APath: String;
+begin
+  Result := inherited CloneSelectedOrActiveFiles;
+  // Without direct access (WFX) view, edit and pack first copy the files
+  // to a temporary folder as TempRoot + Name, then map them back from the
+  // list path. When all files live in one expanded directory, root the
+  // list there, as a columns view opened in that directory would do.
+  if (Result.Count = 0) or (fspDirectAccess in FileSource.Properties) then Exit;
+  APath := Result[0].Path;
+  for I := 1 to Result.Count - 1 do
+    if Result[I].Path <> APath then Exit;
+  Result.Path := APath;
 end;
 
 procedure TTreeFileView.ChangePathToChild(const aFile: TFile);

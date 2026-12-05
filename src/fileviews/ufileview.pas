@@ -230,6 +230,10 @@ type
     // otherwise, subPath+FileName should be used as Key
     // to identify files with the same name in different subdirectories
     function calcFileHashKey(const FileName, APath: String): String; virtual;
+    {en
+       Returns True if the file source reloading APath must reload the view.
+    }
+    function NeedsReload(const APath: String): Boolean; virtual;
 
     procedure WatcherEvent(const EventData: TFSWatcherEventData);
     procedure EnableWatcher(Enable: Boolean);
@@ -427,7 +431,7 @@ type
        is added to the list as the only file.
        Caller is responsible for freeing the list.
     }
-    function CloneSelectedOrActiveFiles: TFiles;
+    function CloneSelectedOrActiveFiles: TFiles; virtual;
     function CloneSelectedOrActiveDirectories: TFiles;
 
     function GetActiveFileName: String;
@@ -2511,6 +2515,11 @@ begin
   Result := GetCurrentWorkType = fvwtCreate;
 end;
 
+function TFileView.NeedsReload(const APath: String): Boolean;
+begin
+  Result := FileSource.needReload(APath, CurrentPath);
+end;
+
 function TFileView.Reload(const PathsToReload: TPathsArray = nil): Boolean;
 var
   i: Integer;
@@ -2522,7 +2531,7 @@ begin
   begin
     Result := False;
     for i := Low(PathsToReload) to High(PathsToReload) do
-      if FileSource.needReload(PathsToReload[i], CurrentPath) then
+      if NeedsReload(PathsToReload[i]) then
       begin
         Result := True;
         Break;

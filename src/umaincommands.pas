@@ -2104,7 +2104,8 @@ begin
     if not ACursor then
       SelectedFiles := ActiveFrame.CloneSelectedOrActiveFiles
     else begin
-      SelectedFiles:= TFiles.Create(ActiveFrame.CurrentPath);
+      // The file own path: in tree view it can live below CurrentPath
+      SelectedFiles:= TFiles.Create(ActiveFile.Path);
       if ActiveFile.IsNameValid then SelectedFiles.Add(ActiveFile.Clone);
     end;
 
@@ -2461,6 +2462,14 @@ begin
       msgWarning(rsMsgNoFilesSelected);
       Exit;
     end;
+
+    // Only the first file is edited: keep just that one, rooted at its own
+    // directory. Without direct access the file is copied to a temporary
+    // folder and copied back to the list path after editing; in tree view
+    // the file can live below CurrentPath.
+    for I := SelectedFiles.Count - 1 downto 1 do
+      SelectedFiles.Delete(I);
+    SelectedFiles.Path := SelectedFiles[0].Path;
 
     if PrepareData(ActiveFrame.FileSource, SelectedFiles, @OnEditCopyOutStateChanged) <> pdrSynchronous then
       Exit;
