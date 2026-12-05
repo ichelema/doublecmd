@@ -659,6 +659,18 @@ begin
   end;
 end;
 
+procedure TThumbFileView.dgPanelMouseWheel(Sender: TObject; Shift: TShiftState;
+  WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+begin
+  // Always scroll by one row
+  if WheelDelta < 0 then
+    WheelDelta:= dgPanel.DefaultRowHeight
+  else begin
+    WheelDelta:= -dgPanel.DefaultRowHeight;
+  end;
+  Handled:= TThumbDrawGrid(dgPanel).TrySmoothScrollBy(0, WheelDelta);
+end;
+
 procedure TThumbFileView.CreateDefault(AOwner: TWinControl);
 begin
   inherited CreateDefault(AOwner);
@@ -671,18 +683,6 @@ begin
   {$IFDEF DARWIN}
   TThumbDrawGrid(dgPanel).OnDrawCell:= @darwinFileViewDrawHandler.onDrawCell;
   {$ENDIF}
-end;
-
-procedure TThumbFileView.dgPanelMouseWheel(Sender: TObject; Shift: TShiftState;
-  WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
-begin
-  // Always scroll by one row
-  if WheelDelta < 0 then
-    WheelDelta:= dgPanel.DefaultRowHeight
-  else begin
-    WheelDelta:= -dgPanel.DefaultRowHeight;
-  end;
-  Handled:= TThumbDrawGrid(dgPanel).TrySmoothScrollBy(0, WheelDelta);
 end;
 
 procedure TThumbFileView.AfterChangePath;

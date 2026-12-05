@@ -80,7 +80,10 @@ type
     sfCopyToLeft,
     sfCopyToRight,
     sfDeleteLeft,
-    sfDeleteRight
+    sfDeleteRight,
+
+    sfDeleteLeftAllEmptyDirs,
+    sfDeleteRightAllEmptyDirs
   );
 
   TSyncDirsSyncFlags = set of TSyncDirsSyncFlag;
@@ -100,86 +103,142 @@ type
     function deleteCount: Integer;
   end;
 
-  { TFileSyncRec }
+  TDoubleSide = (dsLeft, dsRight);
 
-  TFileSyncRec = class
+  TDoubleFiles = array [TDoubleSide] of TFile;
+
+  { TSyncRec }
+
+  TSyncRec = class
   protected
     _relPath: String;
+    _parentDirIndex: Integer;
     _state: TSyncRecState;
     _action: TSyncRecState;
     _option: TSyncDirsCompareOption;
-    _leftFile: TFile;
-    _rightFile: TFile;
+    _filesOnSide: TDoubleFiles;
+  private
+    function getFileOnSide(const side: TDoubleSide): TFile; inline;
+    procedure setFileOnSide(const side: TDoubleSide; const f: TFile); inline;
   public
-    constructor Create(const option: TSyncDirsCompareOption; const relPath: String);
+    constructor Create(const option: TSyncDirsCompareOption; const relPath: String; const parentDirIndex: Integer);
     destructor Destroy; override;
+
+    function isFile: Boolean;  inline;
+    function isDir: Boolean; virtual; abstract;
+    function isDeletable( const side: TDoubleSide ): Boolean; virtual;
+
+    function hasFileOnSide( const side: TDoubleSide ): Boolean; inline;
+    function hasLeftFile: Boolean; inline;
+    function hasRightFile: Boolean; inline;
+    function hasFilesOnBothSides: Boolean; inline;
+    function hasFileOnOnlyOneSide: Boolean; inline;
+    function hasFileOnAnySide: Boolean; inline;
 
     procedure updateState; virtual;
     function getProperAction(const expectAction: TSyncRecState): TSyncRecState; virtual;
     function getNextAction: TSyncRecState; virtual;
 
-    function isDir: Boolean; virtual;
-    function isDeletable( const leftSide: Boolean ): Boolean; virtual;
-
-    function fileBySide( const leftSide: Boolean ): TFile;
-
+    {$IFOPT D+}
+    function ToString: ansistring; override;
+    {$ENDIF}
+  public
     property relPath: String read _relPath;
+    property parentDirIndex: Integer read _parentDirIndex;
     property state: TSyncRecState read _state write _state;
     property action: TSyncRecState read _action write _action;
 
-    property leftFile: TFile read _leftFile write _leftFile;
-    property rightFile: TFile read _rightFile write _rightFile;
+    property filesOnSide[side: TDoubleSide]: TFile read getFileOnSide write setFileOnSide;
+    property leftFile: TFile read _filesOnSide[dsLeft] write _filesOnSide[dsLeft] ;
+    property rightFile: TFile read _filesOnSide[dsRight] write _filesOnSide[dsRight];
 
     property option: TSyncDirsCompareOption read _option;
   end;
 
-  { TDirSyncRec }
+  { TSyncFileRec }
 
-  TDirSyncRec = class(TFileSyncRec)
+  TSyncFileRec = class( TSyncRec )
+  public
+    function isDir: Boolean; override;
+    procedure updateState; override;
+    function getNextAction: TSyncRecState; override;
+  end;
+
+  { TSyncDirRec }
+
+  TSyncDirRec = class( TSyncRec )
   private
-    _dirCount: array [Boolean] of Integer;
-    _fileCount: array [Boolean] of Integer;
+    _dirCount: array [TDoubleSide] of Integer;
+    _fileCount: array [TDoubleSide] of Integer;
   public
     procedure updateState; override;
     function getNextAction: TSyncRecState; override;
 
     function isDir: Boolean; override;
-    function isDeletable(const leftSide: Boolean): Boolean; override;
-    procedure incDirCount(const side: Boolean);
-    procedure decDirCount(const side: Boolean);
-    procedure incFileCount(const side: Boolean);
-    procedure decFileCount(const side: Boolean);
-    function fileCount(const side: Boolean): Integer;
-    function noDir(const side: Boolean): Boolean;
-    function noDir: Boolean;
-    function noFile(const side: Boolean): Boolean;
-    function noFile: Boolean;
-    function isEmpty(const side: Boolean): Boolean;
+    function isDeletable(const side: TDoubleSide): Boolean; override;
+    procedure incDirCount(const side: TDoubleSide; const delta: Integer); inline;
+    procedure incFileCount(const side: TDoubleSide; const delta: Integer); inline;
+    function fileCount(const side: TDoubleSide): Integer; inline;
+    function noDirDescendant(const side: TDoubleSide): Boolean; inline;
+    function noDirDescendant: Boolean; inline;
+    function noFileDescendant(const side: TDoubleSide): Boolean; inline;
+    function noFileDescendant: Boolean; inline;
+    function isEmpty(const side: TDoubleSide): Boolean; inline;
+
+    {$IFOPT D+}
+    function ToString: ansistring; override;
+    {$ENDIF}
   end;
 
   { TTwoLevelTreeDirItem }
 
   TTwoLevelTreeDirItem = class
   private
-    _dirSyncRec: TDirSyncRec;
+    _dirSyncRec: TSyncDirRec;
     _files: TStringListEx;
   public
-    constructor Create(const dirSyncRec: TDirSyncRec);
+    constructor Create(const dirSyncRec: TSyncDirRec);
     destructor Destroy; override;
 
-    procedure addFile( const filename: String; const fileSyncRec: TFileSyncRec );
+    procedure addFile( const filename: String; const syncRec: TSyncRec ); inline;
 
-    function fileCount: Integer;
-    function fileSyncRec( const fileIndex: Integer ): TFileSyncRec;
-    function files: TStringListEx;
-    function indexOfFile( const filename: String ): Integer;
+    function fileCount: Integer; inline;
+    function getSyncRec( const fileIndex: Integer ): TSyncRec; inline;
+    function indexOfFile( const filename: String ): Integer; inline;
 
-    property dirSyncRec: TDirSyncRec read _dirSyncRec;
+    property files: TStringListEx read _files;
+    property dirSyncRec: TSyncDirRec read _dirSyncRec;
   end;
 
-  { TSyncDirsFlatCount }
+  { TTwoLevelTree }
 
-  TSyncDirsFlatCount = record
+  TTwoLevelTree = class
+  private
+    _dirs: TStringListEx;
+  public
+    constructor Create;
+    destructor Destroy; override;
+
+    function addDir( const dirPath: String; const item: TTwoLevelTreeDirItem ): Integer; inline;
+    procedure incParentDirRecChildrenCount( const childRec: TSyncRec; const side: TDoubleSide; const delta: Integer );
+    procedure removeFile(const rec: TSyncRec; const side: TDoubleSide);
+    procedure Clear; inline;
+
+    function Count: Integer; inline;
+    function indexOfDir( const dirPath: String ): Integer; inline;
+    function dirPath( const dirIndex: Integer ): String; inline;
+    function dirItem( const dirIndex: Integer ): TTwoLevelTreeDirItem; inline;
+    function getSyncRec( const dirIndex: Integer; const fileIndex: Integer ): TSyncRec; inline;
+    function findParentDirRec(const childSyncRec: TSyncRec): TSyncDirRec;
+
+    {$IFOPT D+}
+    function ToString: ansistring; override;
+    {$ENDIF}
+  end;
+
+  { TSyncDirsFlatCountRec }
+
+  TSyncDirsFlatCountRec = record
     total: Integer;
     equal: Integer;
     notEqual: Integer;
@@ -192,53 +251,39 @@ type
   TFlatDirFileList = class
   private
     _list: TStringListEx;
+    _fullTree: TTwoLevelTree;
   private
-    function findParentDirRec( const childIndex: Integer ): TDirSyncRec;
-    procedure decParentDirRecChildrenCount( const childIndex: Integer; const leftSide: Boolean );
+    procedure incParentDirRecChildrenCount( const childIndex: Integer; const side: TDoubleSide; const delta: Integer );
   public
-    constructor Create;
+    constructor Create( const fullTree: TTwoLevelTree );
     destructor Destroy; override;
 
-    procedure addPath( const path: String; const syncRec: TFileSyncRec );
-    procedure Delete( const index: Integer );
-    procedure FullyDelete( const index: Integer );
+    procedure addPath( const path: String; const syncRec: TSyncRec ); inline;
+    procedure Delete( const index: Integer ); inline;
+    procedure FullyDelete( const index: Integer ); inline;
     procedure clearInvisibleDirs;
-    procedure Clear;
+    procedure Clear; inline;
 
-    procedure removeLeft( const index: Integer );
-    procedure removeRight( const index: Integer );
+    procedure addFile( const index: Integer; const side: TDoubleSide; const f: TFile );
+    procedure removeFile(const index: Integer; const side: TDoubleSide);
 
-    function Count: Integer;
-    function path( const index: Integer ): String;
-    function fileSyncRec( const index: Integer ): TFileSyncRec;
+    function Count: Integer; inline;
+    function path( const index: Integer ): String; inline;
+    function getSyncRec( const index: Integer ): TSyncRec; inline;
     procedure countLeftRight( const indexes: TIntegerList; out leftCount: Integer; out rightCount: Integer );
-    function flatCount: TSyncDirsFlatCount;
+    function countBothSides( const indexes: TIntegerList ): Integer;
+    function getCountRec: TSyncDirsFlatCountRec;
 
     function lastFileInCurrentDir(const fromIndex: Integer): Integer;
     procedure deleteAndGetSelected(const indexes: TIntegerList; const leftFiles: TFiles; const rightFiles: TFiles);
 
     procedure setNewAction( const indexes: TIntegerList; const newAction: TSyncRecState );
-  end;
 
-  { TTwoLevelTree }
-
-  TTwoLevelTree = class
-  private
-    _dirs: TStringListEx;
+    {$IFOPT D+}
+    function ToString: ansistring; override;
+    {$ENDIF}
   public
-    constructor Create;
-    destructor Destroy; override;
-
-    procedure filterFlatListWithFlags( const flatList: TFlatDirFileList; const filterFlags: TFilterFlags );
-
-    procedure addDir( const dirPath: String; const item: TTwoLevelTreeDirItem );
-    procedure Clear;
-
-    function Count: Integer;
-    function indexOfDir( const dirPath: String ): Integer;
-    function dirPath( const dirIndex: Integer ): String;
-    function dirItem( const dirIndex: Integer ): TTwoLevelTreeDirItem;
-    function fileSyncRec( const dirIndex: Integer; const fileIndex: Integer ): TFileSyncRec;
+    property fullTree: TTwoLevelTree read _fullTree;
   end;
 
 implementation
@@ -271,102 +316,81 @@ begin
   Result:= self.deleteLeftCount + self.deleteRightCount;
 end;
 
-{ TFileSyncRec }
+{ TSyncRec }
 
-constructor TFileSyncRec.Create(const option: TSyncDirsCompareOption;
-  const relPath: String);
+constructor TSyncRec.Create(
+  const option: TSyncDirsCompareOption;
+  const relPath: String;
+  const parentDirIndex: Integer );
 begin
   _option:= option;
-  _relPath := relPath;
+  _relPath:= relPath;
+  _parentDirIndex:= parentDirIndex;
 end;
 
-destructor TFileSyncRec.Destroy;
+destructor TSyncRec.Destroy;
 begin
-  FreeAndNil( _leftFile );
-  FreeAndNil( _rightFile );
+  leftFile.Free;
+  rightFile.Free;
   inherited Destroy;
 end;
 
-procedure TFileSyncRec.updateState;
-  procedure compareTwoSides;
-    procedure compareDate;
-    var
-      dateDiff: Integer;
-    begin
-      if cfIgnoreDate in _option.flags then begin
-        _state:= srsEqual;
-        Exit;
-      end;
-
-      dateDiff:= FileTimeCompare(_leftFile.ModificationTime, _rightFile.ModificationTime, cfNtfsShift in _option.flags);
-      if dateDiff = 0 then begin
-        _state:= srsEqual;
-      end else if dateDiff > 0 then begin
-        _state:= srsCopyToRight;
-      end else if dateDiff < 0 then begin
-        _state:= srsCopyToLeft;
-      end;
-    end;
-  begin
-    // by datetime
-    compareDate;
-    // by size
-    if _state = srsEqual then begin
-      if _leftFile.Size <> _rightFile.Size then
-        _state:= srsNotEq;
-    end;
-    // by content
-    if _state = srsEqual then begin
-      if cfByContent in _option.flags then
-        _state:= srsUnknown;
-    end;
-    // asymmetric
-    if NOT (_state in [srsUnknown,srsEqual]) then begin
-      if cfAsymmetric in _option.flags then
-        _state:= srsCopyToRight;
-    end;
-  end;
-
+function TSyncRec.getFileOnSide(const side: TDoubleSide): TFile;
 begin
-  _state := srsNotEq;
-  if Assigned(_rightFile) and NOT Assigned(_leftFile) then begin
-    _state:= _option.stateWithoutLeft;
-  end else if NOT Assigned(_rightFile) and Assigned(_leftFile) then begin
-    _state:= srsCopyToRight;
-  end else begin
-    compareTwoSides;
-  end;
-  _action := _state;
+  Result:= _filesOnSide[side];
 end;
 
-function TFileSyncRec.getProperAction( const expectAction: TSyncRecState ): TSyncRecState;
+procedure TSyncRec.setFileOnSide(const side: TDoubleSide; const f: TFile);
+begin
+  _filesOnSide[side]:= f;
+end;
+
+function TSyncRec.isFile: Boolean;
+begin
+  Result:= NOT self.isDir;
+end;
+
+procedure TSyncRec.updateState;
+begin
+  if self.hasRightFile and NOT self.hasLeftFile then begin
+    _state:= _option.stateWithoutLeft;
+  end else if NOT self.hasRightFile and self.hasLeftFile then begin
+    _state:= srsCopyToRight;
+  end;
+  _action:= _state;
+end;
+
+function TSyncRec.getProperAction( const expectAction: TSyncRecState ): TSyncRecState;
 begin
   Result:= expectAction;
   case expectAction of
+    srsDoNothing:           // expect Clear Action
+      if _state = srsEqual then
+        Result:= srsEqual;
     srsUnknown:             // expect CopyDefault
       Result:= _state;
     srsNotEq:               // expect CopyReverse
       begin
-        if (_action = srsCopyToLeft) and Assigned(_leftFile) then
+        if (_action = srsCopyToLeft) and self.hasLeftFile then
           Result:= srsCopyToRight
-        else if (_action = srsCopyToRight) and Assigned(_rightFile) then
+        else if (_action = srsCopyToRight) and self.hasRightFile then
           Result:= srsCopyToLeft
         else
           Result:= _action;
       end;
     srsCopyToLeft,
     srsDeleteRight:
-      if NOT Assigned(_rightFile) then
+      if NOT self.hasRightFile then
         Result:= srsDoNothing;
     srsCopyToRight,
     srsDeleteLeft:
-      if NOT Assigned(_leftFile) then
+      if NOT self.hasLeftFile then
         Result:= srsDoNothing;
     srsDeleteBoth:
       begin
-        if NOT Assigned(_leftFile) then
+        if NOT self.hasLeftFile then
           Result:= srsDeleteRight;
-        if NOT Assigned(_rightFile) then
+        if NOT self.hasRightFile then
           Result:= srsDeleteLeft;
       end;
     srsNextAction:
@@ -374,22 +398,19 @@ begin
   end;
 end;
 
-function TFileSyncRec.getNextAction: TSyncRecState;
+function TSyncRec.getNextAction: TSyncRecState;
 begin
-  if _state = srsEqual then
-    Exit( srsNoAction );
-
   Result:= _action;
   case _action of
     srsNotEq:
       Result:= srsCopyToRight;
     srsCopyToRight:
-      if Assigned(_rightFile) then
+      if self.hasRightFile then
         Result:= srsCopyToLeft
       else
         Result:= srsDoNothing;
     srsCopyToLeft:
-      if Assigned(_leftFile) then
+      if self.hasLeftFile then
         Result:= srsNotEq
       else
         Result:= srsDoNothing;
@@ -402,47 +423,141 @@ begin
     srsDeleteBoth:
       Result:= _state;
     srsDoNothing:
-      if Assigned(_leftFile) then
+      if self.hasLeftFile then
         Result:= srsCopyToRight
       else
         Result:= _option.stateWithoutLeft;
   end;
 end;
 
-function TFileSyncRec.isDir: Boolean;
+{$IFOPT D+}
+function TSyncRec.ToString: ansistring;
+var
+  stateStr: String;
+  leftFileStr: String = '';
+  rightFileStr: String = '';
+begin
+  WriteStr( stateStr, 'state=', _state, ', action=', _action );
+  if self.hasLeftFile then
+    leftFileStr:= self.leftFile.FullPath;
+  if self.hasRightFile then
+    rightFileStr:= self.rightFile.FullPath;
+  Result:= _relPath + ' : isDir=' + BoolToStr(isDir,True) + ', ' + stateStr +
+           ', left=' + leftFileStr + ', right=' + rightFileStr;
+end;
+{$ENDIF}
+
+function TSyncRec.isDeletable( const side: TDoubleSide ): Boolean;
+begin
+  Result:= self.hasFileOnSide( side );
+end;
+
+function TSyncRec.hasFileOnSide( const side: TDoubleSide ): Boolean;
+begin
+  Result:= Assigned( self.filesOnSide[side] );
+end;
+
+function TSyncRec.hasLeftFile: Boolean;
+begin
+  Result:= Assigned( self.leftFile );
+end;
+
+function TSyncRec.hasRightFile: Boolean;
+begin
+  Result:= Assigned( self.rightFile );
+end;
+
+function TSyncRec.hasFilesOnBothSides: Boolean;
+begin
+  Result:= self.hasLeftFile and self.hasRightFile;
+end;
+
+function TSyncRec.hasFileOnOnlyOneSide: Boolean;
+begin
+  Result:= self.hasLeftFile <> self.hasRightFile;
+end;
+
+function TSyncRec.hasFileOnAnySide: Boolean;
+begin
+  Result:= self.hasLeftFile or self.hasRightFile;
+end;
+
+{ TSyncFileRec }
+
+function TSyncFileRec.isDir: Boolean;
 begin
   Result:= False;
 end;
 
-function TFileSyncRec.isDeletable( const leftSide: Boolean ): Boolean;
+procedure TSyncFileRec.updateState;
+  procedure compareTwoSides;
+    procedure compareDate;
+    var
+      dateDiff: Integer;
+    begin
+      if cfIgnoreDate in _option.flags then begin
+        _state:= srsEqual;
+        Exit;
+      end;
+
+      dateDiff:= FileTimeCompare(self.leftFile.ModificationTime, self.rightFile.ModificationTime, cfNtfsShift in _option.flags);
+      if dateDiff = 0 then begin
+        _state:= srsEqual;
+      end else if dateDiff > 0 then begin
+        _state:= srsCopyToRight;
+      end else if dateDiff < 0 then begin
+        _state:= srsCopyToLeft;
+      end;
+    end;
+  begin
+    _state:= srsNotEq;
+    // by datetime
+    compareDate;
+    // by size
+    if _state = srsEqual then begin
+      if self.leftFile.Size <> self.rightFile.Size then
+        _state:= srsNotEq;
+    end;
+    // by content
+    if _state = srsEqual then begin
+      if cfByContent in _option.flags then
+        _state:= srsUnknown;
+    end;
+    // asymmetric
+    if NOT (_state in [srsUnknown,srsEqual]) then begin
+      if cfAsymmetric in _option.flags then
+        _state:= srsCopyToRight;
+    end;
+    _action:= _state;
+  end;
 begin
-  Result:= Assigned( self.fileBySide(leftSide) );
+  if self.hasFilesOnBothSides then begin
+    compareTwoSides;
+  end else begin
+    inherited;
+  end;
 end;
 
-function TFileSyncRec.fileBySide(const leftSide: Boolean): TFile;
+function TSyncFileRec.getNextAction: TSyncRecState;
 begin
-  if leftSide then
-    Result:= _leftFile
-  else
-    Result:= _rightFile;
+  if _state = srsEqual then
+    Exit( srsNoAction );
+  Result:=inherited getNextAction;
 end;
 
-{ TDirSyncRec }
+{ TSyncDirRec }
 
-procedure TDirSyncRec.updateState;
+procedure TSyncDirRec.updateState;
 begin
   _state:= srsDoNothing;
   _action:= srsDoNothing;
   if NOT (cfEmptyDirs in _option.flags) then
     Exit;
-  if NOT Assigned(_leftFile) and NOT Assigned(_rightFile) then
-    Exit;
-  if Assigned(_leftFile) and Assigned(_rightFile) then
-    Exit;
-  inherited updateState;
+  if self.hasFileOnOnlyOneSide then
+    inherited;
 end;
 
-function TDirSyncRec.getNextAction: TSyncRecState;
+function TSyncDirRec.getNextAction: TSyncRecState;
 begin
   if _state = srsDoNothing then
     Result:= srsNoAction
@@ -450,79 +565,79 @@ begin
     Result:= inherited getNextAction;
 end;
 
-function TDirSyncRec.isDir: Boolean;
+function TSyncDirRec.isDir: Boolean;
 begin
   Result:= True;
 end;
 
-function TDirSyncRec.isDeletable( const leftSide: Boolean ): Boolean;
+function TSyncDirRec.isDeletable( const side: TDoubleSide ): Boolean;
 begin
   Result:= False;
   if NOT (cfEmptyDirs in _option.flags) then
     Exit;
-  Result:= inherited isDeletable( leftSide );
-  Result:= Result and self.isEmpty( leftSide );
+  Result:= inherited isDeletable( side );
+  Result:= Result and self.isEmpty( side );
 end;
 
-procedure TDirSyncRec.incDirCount(const side: Boolean);
+procedure TSyncDirRec.incDirCount(const side: TDoubleSide; const delta: Integer);
 begin
-  Inc( _dirCount[side] );
+  Inc( _dirCount[side], delta );
 end;
 
-procedure TDirSyncRec.decDirCount(const side: Boolean);
+procedure TSyncDirRec.incFileCount(const side: TDoubleSide; const delta: Integer);
 begin
-  Dec( _dirCount[side] );
+  Inc( _fileCount[side], delta );
 end;
 
-procedure TDirSyncRec.incFileCount(const side: Boolean);
-begin
-  Inc( _fileCount[side] );
-end;
-
-procedure TDirSyncRec.decFileCount(const side: Boolean);
-begin
-  Dec( _fileCount[side] );
-end;
-
-function TDirSyncRec.fileCount(const side: Boolean): Integer;
+function TSyncDirRec.fileCount(const side: TDoubleSide): Integer;
 begin
   Result:= _fileCount[side];
 end;
 
-function TDirSyncRec.noDir(const side: Boolean): Boolean;
+function TSyncDirRec.noDirDescendant(const side: TDoubleSide): Boolean;
 begin
   Result:= _dirCount[side] = 0;
 end;
 
-function TDirSyncRec.noDir: Boolean;
+function TSyncDirRec.noDirDescendant: Boolean;
 begin
-  Result:= noDir(True) and noDir(False);
+  Result:= noDirDescendant(dsLeft) and noDirDescendant(dsRight);
 end;
 
-function TDirSyncRec.noFile(const side: Boolean): Boolean;
+function TSyncDirRec.noFileDescendant(const side: TDoubleSide): Boolean;
 begin
   Result:= _fileCount[side] = 0;
 end;
 
-function TDirSyncRec.noFile: Boolean;
+function TSyncDirRec.noFileDescendant: Boolean;
 begin
-  Result:= noFile(True) and noFile(False);
+  Result:= noFileDescendant(dsLeft) and noFileDescendant(dsRight);
 end;
 
-function TDirSyncRec.isEmpty(const side: Boolean): Boolean;
+function TSyncDirRec.isEmpty(const side: TDoubleSide): Boolean;
 begin
-  Result:= self.noDir(side) and self.noFile(side);
+  Result:= self.noDirDescendant(side) and self.noFileDescendant(side);
 end;
+
+{$IFOPT D+}
+function TSyncDirRec.ToString: ansistring;
+begin
+  Result:= inherited;
+  Result:= Result + #10 +
+           '  leftDirCount=' + IntToStr(_dirCount[dsLeft]) + ', rightDirCount=' + IntToStr(_dirCount[dsRight]) + #10 +
+           '  leftFileCount=' + IntToStr(_fileCount[dsLeft]) + ', rightFileCount=' + IntToStr(_fileCount[dsRight]);
+end;
+{$ENDIF}
 
 { TTwoLevelTreeDirItem }
 
-constructor TTwoLevelTreeDirItem.Create(const dirSyncRec: TDirSyncRec);
+constructor TTwoLevelTreeDirItem.Create(const dirSyncRec: TSyncDirRec);
 begin
   _dirSyncRec:= dirSyncRec;
   _files:= TStringListEx.Create;
   _files.OwnsObjects:= True;
-  _files.CaseSensitive := FileNameCaseSensitive;
-  _files.Sorted := True;
+  _files.CaseSensitive:= FileNameCaseSensitive;
+  _files.Sorted:= True;
 end;
 
 destructor TTwoLevelTreeDirItem.Destroy;
@@ -531,9 +646,9 @@ begin
   FreeAndNil( _files );
 end;
 
-procedure TTwoLevelTreeDirItem.addFile( const filename: String; const fileSyncRec: TFileSyncRec );
+procedure TTwoLevelTreeDirItem.addFile( const filename: String; const syncRec: TSyncRec );
 begin
-  _files.AddObject( filename, fileSyncRec );
+  _files.AddObject( filename, syncRec );
 end;
 
 function TTwoLevelTreeDirItem.fileCount: Integer;
@@ -541,14 +656,9 @@ begin
   Result:= _files.Count;
 end;
 
-function TTwoLevelTreeDirItem.fileSyncRec(const fileIndex: Integer): TFileSyncRec;
+function TTwoLevelTreeDirItem.getSyncRec(const fileIndex: Integer): TSyncRec;
 begin
-  Result:= TFileSyncRec( _files.Objects[fileIndex] );
-end;
-
-function TTwoLevelTreeDirItem.files: TStringListEx;
-begin
-  Result:= _files;
+  Result:= TSyncRec( _files.Objects[fileIndex] );
 end;
 
 function TTwoLevelTreeDirItem.indexOfFile(const filename: String): Integer;
@@ -562,7 +672,7 @@ constructor TTwoLevelTree.Create;
 begin
   _dirs:= TStringListEx.Create;
   _dirs.OwnsObjects:= True;
-  _dirs.CaseSensitive := FileNameCaseSensitive;
+  _dirs.CaseSensitive:= FileNameCaseSensitive;
   // since the default comparison function performs a simple string comparison
   // without considering the path structure, the resulting path order does not
   // follow standard conventions.
@@ -574,7 +684,7 @@ begin
   // 1st should come before 2nd, but if sorting is enabled with the default
   // comparison function is used, 2nd will come before 1st.
   //
-  // _dirs.Sorted := True;
+  // _dirs.Sorted:= True;
 end;
 
 destructor TTwoLevelTree.Destroy;
@@ -582,65 +692,32 @@ begin
   FreeAndNil( _dirs );
 end;
 
-procedure TTwoLevelTree.filterFlatListWithFlags(
-  const flatList: TFlatDirFileList;
-  const filterFlags: TFilterFlags );
-
-  function isMatching(const syncRec: TFileSyncRec): Boolean;
-  begin
-    if syncRec.state = srsDeleted then
-      Exit(False);
-
-    Result:=
-      ((Assigned(syncRec.leftFile) <> Assigned(syncRec.rightFile)) and (ffSingle in filterFlags) or
-       (Assigned(syncRec.leftFile) = Assigned(syncRec.rightFile)) and (ffDuplicate in filterFlags))
-       and
-       (((syncRec.state = srsCopyToLeft) or (syncRec.action = srsCopyToLeft)) and (ffCopyLeft in filterFlags) or
-        ((syncRec.state = srsCopyToRight) or (syncRec.action = srsCopyToRight)) and (ffCopyRight in filterFlags) or
-        (syncRec.state = srsDeleteLeft) and (ffCopyRight in filterFlags) or
-        (syncRec.state = srsDeleteRight) and (ffCopyLeft in filterFlags) or
-        (syncRec.state = srsEqual) and (ffEqual in filterFlags) or
-        (syncRec.state = srsNotEq) and (ffNotEqual in filterFlags) or
-        (syncRec.state = srsUnknown) and (ffUnknown in filterFlags));
-  end;
-
-  function isDirMatching(const syncRec: TFileSyncRec): Boolean;
-  begin
-    if syncRec.state = srsDeleted then begin
-      Result:= False;
-    end else if syncRec.state = srsDoNothing then begin
-      Result:= True;
-    end else begin
-      Result:= isMatching(syncRec);
-    end;
-  end;
-
-var
-  dirIndex: Integer;
-  fileIndex: Integer;
-  rec: TFileSyncRec;
-  currentDirItem: TTwoLevelTreeDirItem;
+function TTwoLevelTree.addDir(const dirPath: String; const item: TTwoLevelTreeDirItem): Integer;
 begin
-  flatList.Clear;
-  for dirIndex:= 0 to self.Count-1 do begin
-    currentDirItem:= self.dirItem( dirIndex );
-    if self.dirPath(dirIndex) <> EmptyStr then begin
-      rec:= currentDirItem.dirSyncRec;
-      if isDirMatching(rec) then
-        flatList.addPath( IncludeTrailingPathDelimiter(self.dirPath(dirIndex)), rec );
-    end;
-    for fileIndex:= 0 to currentDirItem.fileCount-1 do begin
-      rec:= currentDirItem.fileSyncRec( fileIndex );
-      if isMatching(rec) then
-        flatList.addPath( currentDirItem.files[fileIndex], rec );
-    end;
-  end;
-  flatList.clearInvisibleDirs;
+  Result:= _dirs.AddObject( dirPath, item );
 end;
 
-procedure TTwoLevelTree.addDir(const dirPath: String; const item: TTwoLevelTreeDirItem);
+procedure TTwoLevelTree.incParentDirRecChildrenCount(
+  const childRec: TSyncRec;
+  const side: TDoubleSide;
+  const delta: Integer);
+var
+  parentDirRec: TSyncDirRec;
 begin
-  _dirs.AddObject( dirPath, item );
+  parentDirRec:= self.findParentDirRec( childRec );
+  if Assigned(parentDirRec) then begin
+    if childRec.isDir then begin
+      parentDirRec.incDirCount( side, delta );
+    end else begin
+      parentDirRec.incFileCount( side, delta );
+    end;
+  end;
+end;
+
+procedure TTwoLevelTree.removeFile(const rec: TSyncRec;  const side: TDoubleSide);
+begin
+  incParentDirRecChildrenCount( rec, side, -1 );
+  rec.filesOnSide[side]:= nil;
 end;
 
 procedure TTwoLevelTree.Clear;
@@ -668,57 +745,58 @@ begin
   Result:= TTwoLevelTreeDirItem( _dirs.Objects[dirIndex] );
 end;
 
-function TTwoLevelTree.fileSyncRec(const dirIndex: Integer; const fileIndex: Integer): TFileSyncRec;
+function TTwoLevelTree.getSyncRec(const dirIndex: Integer; const fileIndex: Integer): TSyncRec;
 begin
-  Result:= self.dirItem(dirIndex).fileSyncRec(fileIndex);
+  Result:= self.dirItem(dirIndex).getSyncRec(fileIndex);
 end;
 
-{ TFlatDirFileList }
-
-function TFlatDirFileList.findParentDirRec(const childIndex: Integer): TDirSyncRec;
+function TTwoLevelTree.findParentDirRec( const childSyncRec: TSyncRec ): TSyncDirRec;
 var
-  i: Integer;
-  rec: TFileSyncRec;
-  basePath: String;
+  parentDirIndexInTree: Integer;
 begin
   Result:= nil;
-  rec:= self.fileSyncRec( childIndex );
-  basePath:= IncludeTrailingPathDelimiter(rec.relPath);
-  for i:= childIndex-1 downto 0 do begin
-    rec:= self.fileSyncRec( i );
-    if rec.relPath = EmptyStr then
-      break;
-    if NOT rec.isDir then
-      continue;
-    if NOT PathIsInPath(basePath, rec.relPath) then
-      continue;
-    Result:= TDirSyncRec( rec );
+  parentDirIndexInTree:= childSyncRec.parentDirIndex;
+  if parentDirIndexInTree < 0 then
     Exit;
-  end;
+  Result:= self.dirItem(parentDirIndexInTree).dirSyncRec;
 end;
 
-procedure TFlatDirFileList.decParentDirRecChildrenCount(
-  const childIndex: Integer; const leftSide: Boolean);
+{$IFOPT D+}
+function TTwoLevelTree.ToString: ansistring;
 var
-  parentDirRec: TDirSyncRec;
-  childRec: TFileSyncRec;
+  dirIndex: Integer;
+  fileIndex: Integer;
 begin
-  parentDirRec:= findParentDirRec( childIndex );
-  if Assigned(parentDirRec) then begin
-    childRec:= self.fileSyncRec( childIndex );
-    if childRec.isDir then begin
-      parentDirRec.decDirCount( leftSide );
-    end else begin
-      parentDirRec.decFileCount( leftSide );
+  Result:= '';
+  for dirIndex:= 0 to self.Count-1 do begin
+    Result:= Result + IntToStr(dirIndex) + '. ' + self.dirItem(dirIndex).dirSyncRec.ToString + #10;
+    for fileIndex:= 0 to dirItem(dirIndex).fileCount-1 do begin
+      Result:= Result + '    ' + IntToStr(dirIndex) + '.' + IntToStr(fileIndex) + ' ' +
+               self.getSyncRec(dirIndex,fileIndex).ToString + #10;
     end;
   end;
 end;
+{$ENDIF}
 
-constructor TFlatDirFileList.Create;
+{ TFlatDirFileList }
+
+procedure TFlatDirFileList.incParentDirRecChildrenCount(
+  const childIndex: Integer;
+  const side: TDoubleSide;
+  const delta: Integer );
+var
+  childRec: TSyncRec;
+begin
+  childRec:= self.getSyncRec( childIndex );
+  _fullTree.incParentDirRecChildrenCount( childRec, side, delta );
+end;
+
+constructor TFlatDirFileList.Create( const fullTree: TTwoLevelTree );
 begin
   // not own Object
   _list:= TStringListEx.Create;
-  _list.CaseSensitive := FileNameCaseSensitive;
+  _list.CaseSensitive:= FileNameCaseSensitive;
+  _fullTree:= fullTree;
 end;
 
 destructor TFlatDirFileList.Destroy;
@@ -726,7 +804,7 @@ begin
   FreeAndNil( _list );
 end;
 
-procedure TFlatDirFileList.addPath( const path: String; const syncRec: TFileSyncRec );
+procedure TFlatDirFileList.addPath( const path: String; const syncRec: TSyncRec );
 begin
   _list.AddObject( path, syncRec );
 end;
@@ -738,9 +816,9 @@ end;
 
 procedure TFlatDirFileList.FullyDelete(const index: Integer);
 var
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 begin
-  rec:= self.fileSyncRec( index );
+  rec:= self.getSyncRec( index );
   rec.state:= srsDeleted;
   self.Delete( index );
 end;
@@ -748,17 +826,17 @@ end;
 procedure TFlatDirFileList.clearInvisibleDirs;
 var
   i: Integer;
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 begin
   for i:= self.Count-1 downto 0 do begin
-    rec:= self.fileSyncRec( i );
-    if NOT rec.isDir then
+    rec:= self.getSyncRec( i );
+    if rec.isFile then
       continue;
     if rec.state <> srsDoNothing then
       continue;
     if i + 1 < self.Count then begin
-      rec:= self.fileSyncRec(i+1);
-      if NOT rec.isDir then
+      rec:= self.getSyncRec(i+1);
+      if rec.isFile then
         continue;
     end;
     self.Delete(i);
@@ -770,22 +848,24 @@ begin
   _list.Clear;
 end;
 
-procedure TFlatDirFileList.removeLeft(const index: Integer);
+procedure TFlatDirFileList.addFile(
+  const index: Integer;
+  const side: TDoubleSide;
+  const f: TFile);
 var
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 begin
-  decParentDirRecChildrenCount( index, True );
-  rec:= self.fileSyncRec( index );
-  rec.leftFile:= nil;
+  incParentDirRecChildrenCount( index, side, 1 );
+  rec:= self.getSyncRec( index );
+  rec.filesOnSide[side]:= f;
 end;
 
-procedure TFlatDirFileList.removeRight(const index: Integer);
+procedure TFlatDirFileList.removeFile(const index: Integer; const side: TDoubleSide);
 var
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 begin
-  decParentDirRecChildrenCount( index, False );
-  rec:= self.fileSyncRec( index );
-  rec.rightFile:= nil;
+  rec:= self.getSyncRec( index );
+  _fullTree.removeFile( rec, side );
 end;
 
 function TFlatDirFileList.Count: Integer;
@@ -798,9 +878,9 @@ begin
   Result:= _list[index];
 end;
 
-function TFlatDirFileList.fileSyncRec(const index: Integer): TFileSyncRec;
+function TFlatDirFileList.getSyncRec(const index: Integer): TSyncRec;
 begin
-  Result:= TFileSyncRec( _list.Objects[index] );
+  Result:= TSyncRec( _list.Objects[index] );
 end;
 
 procedure TFlatDirFileList.countLeftRight(
@@ -809,60 +889,73 @@ procedure TFlatDirFileList.countLeftRight(
   out rightCount: Integer );
 var
   i: Integer;
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 begin
   leftCount:= 0;
   rightCount:= 0;
   for i in indexes do begin
-    rec:= self.fileSyncRec( i );
+    rec:= self.getSyncRec( i );
     if rec.isDir and NOT (cfEmptyDirs in rec.option.flags) then
       continue;
-    if Assigned(rec.leftFile) then
+    if rec.hasLeftFile then
       Inc( leftCount );
-    if Assigned(rec.rightFile) then
+    if rec.hasRightFile then
       Inc( rightCount );
   end;
 end;
 
-function TFlatDirFileList.flatCount: TSyncDirsFlatCount;
+function TFlatDirFileList.countBothSides(const indexes: TIntegerList): Integer;
 var
   i: Integer;
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 begin
-  Result:= Default( TSyncDirsFlatCount );
+  Result:= 0;
+  for i in indexes do begin
+    rec:= self.getSyncRec( i );
+    if rec.hasFilesOnBothSides then
+      Inc( Result );
+  end;
+end;
+
+function TFlatDirFileList.getCountRec: TSyncDirsFlatCountRec;
+var
+  i: Integer;
+  rec: TSyncRec;
+begin
+  Result:= Default( TSyncDirsFlatCountRec );
   for i:= 0 to self.Count-1 do begin
-    rec:= self.fileSyncRec(i);
+    rec:= self.getSyncRec(i);
     if rec.isDir then
       continue;
 
     Inc( Result.total);
 
-    if Assigned(rec.leftFile) and NOT Assigned(rec.rightFile) then
+    if rec.hasLeftFile and NOT rec.hasRightFile then
       Inc( Result.leftUnique )
-    else if Assigned(rec.rightFile) and NOT Assigned(rec.leftFile) then
+    else if rec.hasRightFile and NOT rec.hasLeftFile then
       Inc( Result.rightUnique );
 
     if rec.state = srsEqual then
       Inc( Result.equal )
     else if rec.state = srsNotEq then
       Inc( Result.notEqual )
-    else if Assigned(rec.leftFile) and Assigned(rec.rightFile) then
+    else if rec.hasFilesOnBothSides then
       Inc( Result.notEqual );
   end;
 end;
 
 function TFlatDirFileList.lastFileInCurrentDir( const fromIndex: Integer ): Integer;
 var
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 begin
   Result:= fromIndex;
-  rec:= self.fileSyncRec(fromIndex);
-  if NOT rec.isDir then
+  rec:= self.getSyncRec(fromIndex);
+  if rec.isFile then
     Exit;
 
   Inc( Result );
   while Result < self.Count do begin
-    rec:= self.fileSyncRec( Result );
+    rec:= self.getSyncRec( Result );
     if rec.isDir then
       break;
     Inc( Result );
@@ -889,21 +982,20 @@ procedure TFlatDirFileList.deleteAndGetSelected(
 
   procedure doRemoveItem(const index: Integer);
   var
-    rec: TFileSyncRec;
+    rec: TSyncRec;
+
+    procedure action( const files: TFiles; const side: TDoubleSide );
+    begin
+      if Assigned(files) and rec.isDeletable(side) then begin
+        files.Add( rec.filesOnSide[side] );
+        self.removeFile( index, side );
+      end;
+    end;
   begin
-    rec:= self.fileSyncRec(index);
-
-    if Assigned(leftFiles) and rec.isDeletable(True) then begin
-      leftFiles.Add( rec.leftFile );
-      self.removeLeft( index );
-    end;
-
-    if Assigned(rightFiles) and rec.isDeletable(False) then begin
-      rightFiles.Add( rec.rightFile );
-      self.removeRight( index );
-    end;
-
-    if Assigned(rec.leftFile) or Assigned(rec.rightFile) then begin
+    rec:= self.getSyncRec( index );
+    action( leftFiles, dsLeft );
+    action( rightFiles, dsRight );
+    if rec.hasFileOnAnySide then begin
       rec.updateState;
     end else begin
       self.FullyDelete(index);
@@ -925,14 +1017,14 @@ var
 
   procedure doUpdateAction(const index: Integer; const expectAction: TSyncRecState);
   var
-    rec: TFileSyncRec;
+    rec: TSyncRec;
     properAction: TSyncRecState;
   begin
     if handled[index] then
       Exit;
     handled[index]:= True;
 
-    rec:= self.fileSyncRec(index);
+    rec:= self.getSyncRec(index);
     properAction:= rec.getProperAction( expectAction );
     if properAction <> srsNoAction then
       rec.action:= properAction;
@@ -940,10 +1032,10 @@ var
 
   procedure checkAncestorsDirs(index: Integer; const cascadingAction: TSyncRecState);
   var
-    rec: TFileSyncRec;
+    rec: TSyncRec;
     basePath: String;
   begin
-    rec:= self.fileSyncRec(index);
+    rec:= self.getSyncRec(index);
     if NOT (cfEmptyDirs in rec._option.flags) then
       Exit;
 
@@ -951,16 +1043,16 @@ var
 
     Dec(index);
     while index >= 0 do begin
-      rec := self.fileSyncRec(index);
+      rec:= self.getSyncRec(index);
+      if rec.relPath = EmptyStr then
+        break;
+      // rows of other subtrees (e.g. "a/a1" or "a-") may precede the ancestors
       if rec.isDir and PathIsInPath(basePath, rec.relPath) then begin
         if cascadingAction = srsDoNothing then begin
-          if NOT (rec.action in [srsDeleteLeft, srsDeleteRight, srsDeleteBoth]) then
-            begin
-              Dec(index);
-              continue;
-            end;
-        end;
-        doUpdateAction(index, cascadingAction);
+          if rec.action in [srsDeleteLeft, srsDeleteRight, srsDeleteBoth] then
+            doUpdateAction(index, cascadingAction);
+        end else if rec.state <> srsDoNothing then
+          doUpdateAction(index, cascadingAction);
       end;
       Dec(index);
     end;
@@ -968,15 +1060,15 @@ var
 
   procedure uncheckDescendantsDirsAndFiles(index: Integer; const cascadingAction: TSyncRecState);
   var
-    rec: TFileSyncRec;
+    rec: TSyncRec;
     basePath: String;
   begin
-    rec:= self.fileSyncRec(index);
+    rec:= self.getSyncRec(index);
     basePath:= IncludeTrailingPathDelimiter(rec.relPath);
     Inc(index);
     if NOT (cfEmptyDirs in rec._option.flags) then begin
       while index < self.Count do begin
-        rec:= self.fileSyncRec(index);
+        rec:= self.getSyncRec(index);
         if rec.isDir then
           break;
         doUpdateAction(index, cascadingAction);
@@ -984,13 +1076,12 @@ var
       end;
     end else begin
       while index < self.Count do begin
-        rec:= self.fileSyncRec(index);
+        rec:= self.getSyncRec(index);
         if NOT PathIsInPath(rec.relPath, basePath) then
           break;
         if cascadingAction = srsDoNothing then begin
-          if not rec.isDir and
-             not (rec.action in [srsCopyToLeft, srsCopyToRight,
-                                 srsDeleteLeft, srsDeleteRight, srsDeleteBoth]) then begin
+          if rec.isFile and NOT (rec.action in [srsCopyToLeft, srsCopyToRight,
+             srsDeleteLeft, srsDeleteRight, srsDeleteBoth]) then begin
             Inc(index);
             continue;
           end;
@@ -1003,25 +1094,24 @@ var
 
   procedure processOneRec( const index: Integer );
   var
-    rec: TFileSyncRec;
+    rec: TSyncRec;
     childIndex: Integer;
   begin
     if handled[index] then
       Exit;
 
-    rec:= self.fileSyncRec(index);
-    if rec.isDir and not (cfEmptyDirs in rec.option.flags) then
-    begin
+    rec:= self.getSyncRec(index);
+    // without empty directories, a directory row applies the action to its files
+    if rec.isDir and NOT (cfEmptyDirs in rec.option.flags) then begin
       handled[index]:= True;
       childIndex:= index + 1;
-      while (childIndex < self.Count) and not self.fileSyncRec(childIndex).isDir do
-      begin
+      while (childIndex < self.Count) and self.getSyncRec(childIndex).isFile do begin
         doUpdateAction(childIndex, newAction);
         Inc(childIndex);
       end;
       Exit;
     end;
-    if (rec.state = srsDoNothing) and not rec.isDir then
+    if (rec.state = srsDoNothing) and rec.isFile then
       Exit;
 
     doUpdateAction(index, newAction);
@@ -1051,4 +1141,16 @@ begin
     processOneRec( i );
 end;
 
+{$IFOPT D+}
+function TFlatDirFileList.ToString: ansistring;
+var
+  index: Integer;
+begin
+  Result:= '';
+  for index:= 0 to self.Count-1 do
+    Result:= Result + IntToStr(index) + '. ' + self.getSyncRec(index).ToString + #10;
+end;
+{$ENDIF}
+
 end.
+

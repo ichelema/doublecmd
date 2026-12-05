@@ -10,7 +10,7 @@ uses
   uFile, uFileProperty, uFileSourceManager,
   uFileSourceProperty, uFileSourceOperation, uFileSourceOperationTypes,
   uFileSource, uVirtualFileSource, uFileSystemFileSource,
-  uDCUtils, DCStrUtils, uLng, uSysFolders,
+  uLng, uSysFolders,
   uStashFilesBackend
   {$IFDEF DARWIN}
   , uDarwinImage
@@ -18,18 +18,6 @@ uses
   ;
 
 type
-
-  { TStashFileSourceProcessor }
-
-  TStashFileSourceProcessor = class( TDefaultFileSourceProcessor )
-  private
-    procedure consultCopyOperation( var params: TFileSourceConsultParams );
-    procedure consultMoveOperation( var params: TFileSourceConsultParams );
-    procedure consultPackOperation( var params: TFileSourceConsultParams );
-  public
-    procedure consultOperation( var params: TFileSourceConsultParams ); override;
-    procedure confirmOperation(var params: TFileSourceConsultParams); override;
-  end;
 
   { TStashFileSource }
 
@@ -45,11 +33,13 @@ type
     destructor Destroy; override;
     class function GetFileSource: IFileSource; override;
 
+    function GetProcessor: TFileSourceProcessor; override;
+    function GetDescriber: TFileSourceDescriber; override;
+
     function GetLocalName(var aFile: TFile): Boolean; override;
-    function GetRootDir(sPath : String): String; override;
     function GetRealPath(const path: String): String; override;
-    function IsPathAtRoot(Path: String): Boolean; override;
     class function IsSupportedPath(const Path: String): Boolean; override;
+
     function FileSystemEntryExists(const Path: String; const Options: TFileSourceExistsOptions): TFileSourceExistsResult; override;
     function SetCurrentWorkingDirectory(NewDir: String): Boolean; override;
 
@@ -58,7 +48,6 @@ type
     function GetDisplayFileName(aFile: TFile): String; override;
     function QueryContextMenu(AFiles: TFiles; var AMenu: TPopupMenu): Boolean; override;
 
-    function GetProcessor: TFileSourceProcessor; override;
     function GetProperties: TFileSourceProperties; override;
     function GetSupportedFileProperties: TFilePropertiesTypes; override;
     function GetRetrievableFileProperties: TFilePropertiesTypes; override;
@@ -94,8 +83,47 @@ implementation
 uses
   uStashFileSourceOperation;
 
+type
+
+  { TStashFileSourceProcessor }
+
+  TStashFileSourceProcessor = class( TDefaultFileSourceProcessor )
+  private
+    procedure consultCopyOperation( var params: TFileSourceConsultParams );
+    procedure consultMoveOperation( var params: TFileSourceConsultParams );
+    procedure consultPackOperation( var params: TFileSourceConsultParams );
+  public
+    procedure consultOperation( var params: TFileSourceConsultParams ); override;
+    procedure confirmOperation(var params: TFileSourceConsultParams); override;
+  end;
+
+  { TStashFileSourceDescriber }
+
+  TStashFileSourceDescriber = class( TFileSourceDescriber )
+    function tabCaption(const fs: IFileSource; const path: String): String; override;
+    function tabHint(const fs: IFileSource; const path: String): String; override;
+  end;
+
+
 var
   stashFileSourceProcessor: TFileSourceProcessor;
+  stashFileSourceDescriber: TFileSourceDescriber;
+
+{ TStashFileSourceDescriber }
+
+function TStashFileSourceDescriber.tabCaption(
+  const fs: IFileSource;
+  const path: String): String;
+begin
+  Result:= rsStashName;
+end;
+
+function TStashFileSourceDescriber.tabHint(
+  const fs: IFileSource;
+  const path: String): String;
+begin
+  Result:= rsStashName;
+end;
 
 { TStashFileSourceProcessor }
 
@@ -294,9 +322,9 @@ begin
   Result:= stashFileSourceProcessor;
 end;
 
-function TStashFileSource.GetRootDir(sPath: String): String;
+function TStashFileSource.GetDescriber: TFileSourceDescriber;
 begin
-  Result:= PathDelim + rsStashName + PathDelim;
+  Result:= stashFileSourceDescriber;
 end;
 
 function TStashFileSource.GetRealPath(const path: String): String;
@@ -307,17 +335,6 @@ begin
     Result:= Path;
 end;
 
-function TStashFileSource.IsPathAtRoot(Path: String): Boolean;
-var
-  dirs: TStringList;
-  dirCount: Integer;
-begin
-  dirs:= TStringList.Create;
-  dirCount:= GetDirs( ExcludeTrailingPathDelimiter(Path), dirs );
-  Result:= (dirCount <= 1);
-  dirs.Free;
-end;
-
 class function TStashFileSource.IsSupportedPath(const Path: String): Boolean;
 begin
   Result:= Path.StartsWith( STASH_SCHEME );
@@ -325,7 +342,7 @@ end;
 
 function TStashFileSource.FileSystemEntryExists(
   const Path: String;
-  const Options: TFileSourceExistsOptions): TFileSourceExistsResult;
+  const Options: TFileSourceExistsOptions ): TFileSourceExistsResult;
 var
   filename: String;
   f: TFile;
@@ -345,6 +362,7 @@ begin
   if not Path.StartsWith(GetRootDir) then
     Exit;
   filename:= Copy(ExcludeTrailingPathDelimiter(Path), Length(GetRootDir) + 1, MaxInt);
+  // the backend returns a fresh file object owned by the caller
   f:= stashFilesBackend.findByFilename(filename);
   try
     if Assigned(f) then
@@ -368,7 +386,7 @@ end;
 
 function TStashFileSource.SetCurrentWorkingDirectory(NewDir: String): Boolean;
 begin
-  Result:= IsPathAtRoot(NewDir);
+  Result:= self.IsPathAtRoot( NewDir );
 end;
 
 function TStashFileSource.GetProperties: TFileSourceProperties;
@@ -578,8 +596,10 @@ end;
 
 initialization
   stashFileSourceProcessor:= TStashFileSourceProcessor.Create;
+  stashFileSourceDescriber:= TStashFileSourceDescriber.Create;
 
 finalization
+  FreeAndNil( stashFileSourceDescriber );
   FreeAndNil( stashFileSourceProcessor );
 
 end.

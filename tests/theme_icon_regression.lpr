@@ -743,35 +743,31 @@ end;
 
 procedure TestLegacyPixmapFallback;
 var
-  BaseDirs: TDynamicStringArray;
   Search: TSearchRec;
   Root, PixmapFile, IconName, Extension: String;
   DirectBitmap, ThemeBitmap: TBitmap;
 begin
-  BaseDirs := GetUnixIconThemeBaseDirList;
+  // Since upstream 8de7f5ecc the legacy directory is no longer an icon theme
+  // base directory: the pixmap manager reads it directly.
+  Root := '/usr/share/pixmaps';
   PixmapFile := '';
-  for Root in BaseDirs do
-    if (Root = '/usr/share/pixmaps') or (Root = '/usr/local/share/pixmaps') then
-    begin
-      if FindFirst(IncludeTrailingPathDelimiter(Root) + '*', faAnyFile, Search) = 0 then
-      try
-        repeat
-          Extension := LowerCase(ExtractFileExt(Search.Name));
-          if ((Search.Attr and faDirectory) = 0) and
-             ((Extension = '.png') or (Extension = '.svg') or
-              (Extension = '.xpm')) then
-          begin
-            PixmapFile := IncludeTrailingPathDelimiter(Root) + Search.Name;
-            Break;
-          end;
-        until FindNext(Search) <> 0;
-      finally
-        FindClose(Search);
+  if FindFirst(IncludeTrailingPathDelimiter(Root) + '*', faAnyFile, Search) = 0 then
+  try
+    repeat
+      Extension := LowerCase(ExtractFileExt(Search.Name));
+      if ((Search.Attr and faDirectory) = 0) and
+         ((Extension = '.png') or (Extension = '.svg') or
+          (Extension = '.xpm')) then
+      begin
+        PixmapFile := IncludeTrailingPathDelimiter(Root) + Search.Name;
+        Break;
       end;
-      if FileExists(PixmapFile) then Break;
-    end;
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
   if not FileExists(PixmapFile) then
-    raise ESkipTest.Create('no readable PNG/SVG/XPM found in /usr/share/pixmaps fallback roots');
+    raise ESkipTest.Create('no readable PNG/SVG/XPM found in ' + Root);
 
   IconName := ChangeFileExt(ExtractFileName(PixmapFile), '');
   DirectBitmap := PixMapManager.LoadBitmapEnhanced(PixmapFile, gIconsSize,

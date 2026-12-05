@@ -459,12 +459,12 @@ end;
 
 procedure networkAction( const Sender: id );
 begin
-  frmMain.Commands.DoOpenVirtualFileSystemList( frmMain.ActiveFrame );
+  frmMain.Commands.cm_NetworkConnect( [] );
 end;
 
 procedure stashAction( const Sender: id );
 begin
-  frmMain.Commands.cm_OpenVirtualFileSystemList( ['plugin='+rsstashname] );
+  frmMain.mnuOpenStashClick( nil );
 end;
 
 procedure terminalAction( const Sender: id );
@@ -892,14 +892,9 @@ const
   );
 
 procedure translateMainFormToolbarItem;
-var
-  poFile: TPOFile;
 begin
   if NOT (LRSTranslator is TTranslator) then
     Exit;
-
-  poFile:= TTranslator(LRSTranslator).POFile;
-  translateItemConfig( poFile, 'tfrmmain.actopenicloud', iCloudItemConfig );
 end;
 
 procedure addMainFormShortCutTips;

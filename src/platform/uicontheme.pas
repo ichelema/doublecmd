@@ -5,7 +5,7 @@
     (http://standards.freedesktop.org/icon-theme-spec/icon-theme-spec-latest.html)
     (https://gitlab.gnome.org/GNOME/gtk/blob/main/docs/iconcache.txt)
 
-    Copyright (C) 2009-2025 Alexander Koblov (alexx2000@mail.ru)
+    Copyright (C) 2009-2026 Alexander Koblov (alexx2000@mail.ru)
 
     This program is free software; you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -17,9 +17,8 @@
     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
     GNU General Public License for more details.
 
-    You should have received a copy of the GNU General Public License along
-    with this program; if not, write to the Free Software Foundation, Inc.,
-    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+    You should have received a copy of the GNU General Public License
+    along with this program. If not, see <http://www.gnu.org/licenses/>.
 }
 
 unit uIconTheme;
@@ -88,9 +87,9 @@ type
     FCache: TIconCache;
     FCacheIndex: Integer;
     FParentIndex: Integer;
-    FBaseDirIndex: Integer;
     FDefaultTheme: String;
     FInherits: TStringList;
+    FBaseDirIndex: Integer;
     FOwnsInheritsObject: Boolean;
     FDirectories: TIconDirList;
     FBaseDirList: array of String;         //en> List of directories that have this theme's icons.
@@ -595,6 +594,7 @@ begin
         if FoundIndex >= 0 then
         begin
           FBaseDirIndex:= J;
+
           ExtIdx:= PtrInt(FDirectories.Items[I]^.FileListCache[J].List[FoundIndex]^.Data);
 
           Result:= FBaseDirList[J] + PathDelim + FTheme + PathDelim +

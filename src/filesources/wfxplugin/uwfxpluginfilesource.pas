@@ -535,55 +535,95 @@ end;
 
 function TWfxPluginFileSource.FileSystemEntryExists(
   const Path: String;
-  const Options: TFileSourceExistsOptions): TFileSourceExistsResult;
+  const Options: TFileSourceExistsOptions ): TFileSourceExistsResult;
+
+  // faster
+  // return True: the directory exists and it's not empty directories
+  // return False: no entry / empty directory / regular file
+  function notEmptyDirExists: Boolean;
+  var
+    findData: TWfxFindData;
+    handle: THandle;
+  begin
+    Result:= False;
+    handle:= WfxModule.WfxFindFirst(Path, findData);
+    if handle = wfxInvalidHandle then
+      Exit;
+    WfxModule.FsFindClose(handle);
+    Result:= True;
+  end;
+
+  // slower
+  function getFile: TFile;
+  var
+    parentDir: String;
+    filename: String;
+    findData: TWfxFindData;
+    handle: THandle;
+  begin
+    Result:= nil;
+    parentDir:= DCStrUtils.GetParentDir(Path);
+    filename:= DCStrUtils.ExtractFileNameEx(ExcludeTrailingPathDelimiter(Path));
+    handle:= WfxModule.WfxFindFirst(parentDir, findData);
+    if handle = wfxInvalidHandle then
+      Exit;
+    try
+      repeat
+        if findData.FileName <> filename then
+          continue;
+        Result:= self.CreateFile(Path, findData);
+        Exit;
+      until (not WfxModule.WfxFindNext(handle, findData));
+    finally
+      WfxModule.FsFindClose(handle);
+    end;
+  end;
+
 var
-  FindData: TWfxFindData;
-  Handle: THandle;
-  AFile: TFile;
-  Exists: Boolean;
+  exists: Boolean;
+  f: TFile = nil;
 begin
   Result:= TFileSourceExistsResult.notExist;
-  if (Options = []) or (Path = EmptyStr) then
+  if Options = [] then
+    Exit;
+  if Path = EmptyStr then
     Exit;
 
-  if Path = PathDelim then
-  begin
+  if Path = PathDelim then begin
     if TFileSourceExistsOption.needDir in Options then
       Result:= TFileSourceExistsResult.exists;
     Exit;
   end;
 
-  Exists:= False;
+  // note: notEmptyDirExists() should run much faster than getFile()
+  exists:= False;
   if TFileSourceExistsOption.needDir in Options then
-  begin
-    Handle:= WfxModule.WfxFindFirst(Path, FindData);
-    if Handle <> wfxInvalidHandle then
-    try
-      Exists:= True;
-    finally
-      WfxModule.FsFindClose(Handle);
-    end;
+    exists:= notEmptyDirExists();
+
+  if NOT exists then
+    f:= getFile;
+
+  if NOT exists and Assigned(f) then begin
+    if TFileSourceExistsOption.needDir in Options then
+      exists:= f.IsDirectory;
   end;
 
-  if not Exists then
-  begin
-    AFile:= nil;
-    if FillSingleFile(ExcludeTrailingPathDelimiter(Path), AFile) then
-    try
-      Exists:= ((TFileSourceExistsOption.needDir in Options) and AFile.IsDirectory) or
-               ((TFileSourceExistsOption.needFile in Options) and not AFile.IsDirectory);
-    finally
-      AFile.Free;
-    end;
+  if NOT exists and Assigned(f) then begin
+    if TFileSourceExistsOption.needFile in Options then
+      exists:= NOT f.IsDirectory;
   end;
 
-  if Exists then
+  f.Free;
+
+  if exists then
     Result:= TFileSourceExistsResult.exists;
 end;
 
 function TWfxPluginFileSource.SetCurrentWorkingDirectory(NewDir: String): Boolean;
 begin
-  Result:= DirectoryExists(Self, NewDir);
+  Result := False;
+  if Length(NewDir) > 0 then
+    Result:= DirectoryExists(self, NewDir);
 end;
 
 class function TWfxPluginFileSource.CreateFile(const APath: String): TFile;
@@ -1004,7 +1044,7 @@ begin
   begin
     if (log_vfs_op in gLogOptions) and (log_success in gLogOptions) then
       logWrite(Format(rsMsgLogSuccess + rsMsgLogMkDir, [Path]), lmtSuccess);
-    Self.Reload(parentPath);
+    self.Reload(parentPath);
   end
   else begin
     if (log_vfs_op in gLogOptions) and (log_errors in gLogOptions) then

@@ -1888,12 +1888,13 @@ begin
       iFrom := StrToIntDef(Copy(sFormatStr, 2, iDelim - 2), 1);
       iTo := StrToIntDef(Copy(sFormatStr, iDelim + 1, MaxSmallint), MaxSmallint);
       if (iFrom < 0) or (iTo < 0) then
+      begin
         iLength := UTF8Length(sOrig);
+      end;
       if iFrom < 0 then
         iFrom := iLength + iFrom + 1;
       if iTo < 0 then
         iTo := iLength + iTo + 1;
-      ;
       if iTo < iFrom then
       begin
         iDelim := iTo;

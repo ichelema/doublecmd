@@ -166,7 +166,11 @@ uses
   uDefaultFilePropertyFormatter, uMyUnix, DCFileAttributes, uGlobs, uWdxModule,
   uFileSourceOperationTypes, uFileSystemFileSource, uOperationsManager, WdxPlugin,
   uFileSourceOperationOptions, uKeyboard, DCStrUtils, uPixMapManager,
-  uFileSourceProperty, DCDateTimeUtils, uTypes;
+  uFileSourceProperty, DCDateTimeUtils, uTypes
+  {$IFDEF DARWIN}
+  , uDarwinFile
+  {$ENDIF}
+  ;
 
 procedure ShowFileProperties(aFileSource: IFileSource; const aFiles: TFiles);
 begin
@@ -549,6 +553,45 @@ var
   Attrs: TFileAttrs;
   AMimeType: String;
   isFileSystem: Boolean;
+
+  procedure setSymlinkRelated(const f: TFile);
+  var
+    isLink: Boolean;
+    target: String;
+  begin
+    isLink := FPS_ISLNK(Attrs);
+    target := EmptyStr;
+    if isLink then begin
+      if isFileSystem then
+        target := ReadSymLink(f.FullPath)
+      else if (Assigned(f.LinkProperty) and f.LinkProperty.IsValid) then
+        target := f.LinkProperty.LinkTo
+      else begin
+        isLink := False;
+        target := EmptyStr;
+      end;
+{$IFDEF DARWIN}
+    end else begin
+      isLink:= TDarwinFileUtil.resolveAlias( f.FullPath, target );
+{$ENDIF}
+    end;
+
+    lblSymlinkStr.Visible := isLink;
+    lblSymlink.Visible := isLink;
+    lblSymlink.Caption := target;
+  end;
+
+  function datetimePropertyToString(const peoperty: TFileProperty): String;
+  var
+    format: String;
+  begin
+    format:= 'yyyy' + DefaultFormatSettings.DateSeparator +
+             'mm' + DefaultFormatSettings.DateSeparator +
+             'dd' + ' ' +
+             'hh:nn:ss.zzz';
+    Result:= FormatDateTime(format, TFileDateTimeProperty(peoperty).Value);
+  end;
+
 begin
   isFileSystem := FFileSource.IsClass(TFileSystemFileSource);
 
@@ -606,30 +649,38 @@ begin
     // Times
     lblLastAccess.Visible := fpLastAccessTime in SupportedProperties;
     lblLastAccessStr.Visible := fpLastAccessTime in SupportedProperties;
-    if fpLastAccessTime in SupportedProperties then
-      lblLastAccess.Caption := Properties[fpLastAccessTime].Format(FPropertyFormatter)
-    else
+    if fpLastAccessTime in SupportedProperties then begin
+      lblLastAccess.Caption := datetimePropertyToString(Properties[fpLastAccessTime]);
+      lblLastAccess.Hint := Properties[fpLastAccessTime].Format(FPropertyFormatter);
+      lblLastAccess.ShowHint:= True;
+    end else
       lblLastAccess.Caption := '';
 
     lblLastStChange.Visible := fpChangeTime in SupportedProperties;
     lblLastStChangeStr.Visible := fpChangeTime in SupportedProperties;
-    if fpChangeTime in SupportedProperties then
-      lblLastStChange.Caption := Properties[fpChangeTime].Format(FPropertyFormatter)
-    else
+    if fpChangeTime in SupportedProperties then begin
+      lblLastStChange.Caption := datetimePropertyToString(Properties[fpChangeTime]);
+      lblLastStChange.Hint := Properties[fpChangeTime].Format(FPropertyFormatter);
+      lblLastStChange.ShowHint:= True;
+    end else
       lblLastStChange.Caption := '';
 
     lblLastModif.Visible := fpModificationTime in SupportedProperties;
     lblLastModifStr.Visible := fpModificationTime in SupportedProperties;
-    if fpModificationTime in SupportedProperties then
-      lblLastModif.Caption := Properties[fpModificationTime].Format(FPropertyFormatter)
-    else
+    if fpModificationTime in SupportedProperties then begin
+      lblLastModif.Caption := datetimePropertyToString(Properties[fpModificationTime]);
+      lblLastModif.Hint := Properties[fpModificationTime].Format(FPropertyFormatter);
+      lblLastModif.ShowHint:= True;
+    end else
       lblLastModif.Caption := '';
 
     lblCreated.Visible := fpCreationTime in SupportedProperties;
     lblCreatedStr.Visible := fpCreationTime in SupportedProperties;
-    if fpCreationTime in SupportedProperties then
-      lblCreated.Caption := Properties[fpCreationTime].Format(FPropertyFormatter)
-    else
+    if fpCreationTime in SupportedProperties then begin
+      lblCreated.Caption := datetimePropertyToString(Properties[fpCreationTime]);
+      lblCreated.Hint := Properties[fpCreationTime].Format(FPropertyFormatter);
+      lblCreated.ShowHint:= True;
+    end else
       lblCreated.Caption := '';
 
     // Chown
@@ -684,19 +735,7 @@ begin
       chkRecursive.Visible := IsDirectory;
       DividerBevel4.Visible:= chkRecursive.Visible;
 
-      lblSymlink.Visible := FPS_ISLNK(Attrs);
-      lblSymlinkStr.Visible := lblSymlink.Visible;
-      if lblSymlink.Visible then
-      begin
-        if isFileSystem then
-          lblSymlink.Caption := ReadSymLink(FullPath)
-        else if (Assigned(LinkProperty) and LinkProperty.IsValid) then
-          lblSymlink.Caption := LinkProperty.LinkTo
-        else begin
-          lblSymlink.Visible := False;
-          lblSymlinkStr.Visible := False;
-        end;
-      end;
+      setSymlinkRelated( FFiles[iIndex] );
     end
     else
     begin

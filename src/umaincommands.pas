@@ -70,7 +70,7 @@ type
    // - arguments (instead of calling cm_... functions, in which case
    // parameters would have to be converted to and from strings).
    //
-   procedure DoOpenVirtualFileSystemList(Panel: TFileView);
+   procedure DoOpenVirtualFileSystemList(const plugin:String; const Panel: TFileView);
    procedure DoPanelsSplitterPerPos(SplitPos: Integer);
    procedure DoUpdateFileView(AFileView: TFileView; {%H-}UserData: Pointer);
    procedure DoCloseTab(Notebook: TFileViewNotebook; PageIndex: Integer);
@@ -734,11 +734,11 @@ begin
   TFileViewNotebook(FTabsMenu.PopupComponent).ActivateTabByIndex(MenuItem.Tag);
 end;
 
-procedure TMainCommands.DoOpenVirtualFileSystemList(Panel: TFileView);
+procedure TMainCommands.DoOpenVirtualFileSystemList(const plugin:String; const Panel: TFileView);
 var
   FileSource: IFileSource;
 begin
-  FileSource:= TVfsFileSource.Create(gWFXPlugins);
+  FileSource:= FindVfsPluginFileSource(plugin);
   if Assigned(FileSource) then
   begin
     Panel.AddFileSource(FileSource, FileSource.GetRootDir);
@@ -903,6 +903,11 @@ begin
       end
       else
       begin
+        if FileIsLinkToFolder(aFile.FullPath, NewPath) then
+        begin
+          TargetPage.FileView.AddFileSource(SourcePage.FileView.FileSource, NewPath);
+        end
+        else
         // Change file source, if the file under cursor can be opened as another file source.
         try
           if not ChooseFileSource(TargetPage.FileView, SourcePage.FileView.FileSource, aFile) then
@@ -1251,14 +1256,14 @@ var
   AFile: TFile;
   AFiles: TFiles;
   AFileView: TFileView;
-  AFlatView: ISearchResultFileSource;
+  AFlatView: TFlatViewFileSource;
 begin
   AFileView:= frmMain.ActiveFrame;
   AFileSource:= AFileView.FileSource;
   if AFileView.FlatView then
   begin
     AFileView.FlatView := False;
-    if AFileSource.IsInterface(ISearchResultFileSource) then
+    if AFileSource.IsInterface(IFlatViewFileSource) then
       AFileView.ChangePathToParent(True)
     else
       AFileView.Reload;
@@ -1284,7 +1289,7 @@ begin
   AFiles.Free;
 
   // Create search result file source.
-  AFlatView := TFlatViewFileSource.Create;
+  AFlatView := TFlatViewFileSource.Create(AFileView.CurrentPath);
   AFlatView.AddList(AFileList, AFileSource);
 
   AFileView.AddFileSource(AFlatView, AFileView.CurrentPath);
@@ -1471,18 +1476,10 @@ end;
 procedure TMainCommands.cm_OpenVirtualFileSystemList(const Params: array of string);
 var
   plugin: String;
-  f: TFile;
 begin
-  DoOpenVirtualFileSystemList(frmMain.ActiveFrame);
-  if NOT GetParamValue(Params, 'plugin', plugin) then
-    Exit;
-  if plugin.IsEmpty then
-    Exit;
-
-  f:= TFile.Create(EmptyStr);
-  f.Name:= plugin;
-  ChooseFileSource(frmMain.ActiveFrame, frmMain.ActiveFrame.FileSource, f );
-  f.Free;
+  plugin := EmptyStr;
+  GetParamValue(Params, 'plugin', plugin);
+  DoOpenVirtualFileSystemList(plugin, frmMain.ActiveFrame);
 end;
 
 //------------------------------------------------------
@@ -4073,16 +4070,14 @@ var
 begin
   with frmMain do
   begin
-    if IsCommandLineVisible then
+    if edtCommand.Visible then
     begin
+      ShowCommandLine(True);
+
       // 1. Let's parse our parameters.
       DoParseParametersForPossibleTreeViewMenu(Params, gUseTreeViewMenuWithCommandLineHistory, gUseTreeViewMenuWithCommandLineHistory, bUseTreeViewMenu, bUsePanel, p);
 
-      // 2. No matter what, we need to fill in the popup menu structure.
-      gFavoriteTabsList.PopulateMenuWithFavoriteTabs(frmMain.pmFavoriteTabs, @DoOnClickMenuJobFavoriteTabs, ftmp_FAVTABSWITHCONFIG);
-      Application.ProcessMessages;
-
-      // 3. Show the appropriate menu.
+      // 2. Show the appropriate menu.
       if bUseTreeViewMenu then
       begin
         iWantedWidth := frmMain.edtCommand.Width;
@@ -4219,7 +4214,7 @@ begin
             Exit;
           end;
 
-          if ShowChangeFilePropertiesDialog(Operation) then
+          if ShowChangeFilePropertiesDialog(Operation, frmMain.ActiveFrame, frmMain.NotActiveFrame) then
           begin
             OperationsManager.AddOperation(Operation);
             Operation := nil; // So it doesn't get destroyed below.
@@ -4675,7 +4670,7 @@ end;
 
 procedure TMainCommands.cm_NetworkConnect(const Params: array of string);
 begin
-  DoOpenVirtualFileSystemList(frmMain.ActiveFrame);
+  DoOpenVirtualFileSystemList(EmptyStr, frmMain.ActiveFrame);
 end;
 
 procedure TMainCommands.cm_NetworkDisconnect(const Params: array of string);
@@ -5649,7 +5644,7 @@ var
   NewPage: TFileViewPage;
   StringList: TStringListUAC;
   Notebook: TFileViewNotebook;
-  SearchResultFS: ISearchResultFileSource;
+  flatViewFS: IFlatViewFileSource;
 begin
   with frmMain do
   begin
@@ -5687,11 +5682,11 @@ begin
           on EFileNotFound do ;
         end;
       end;
-      SearchResultFS := TSearchResultFileSource.Create;
-      SearchResultFS.AddList(FileList, TFileSystemFileSource.GetFileSource);
+      flatViewFS := TFlatViewFileSource.Create( PathDelim );
+      flatViewFS.AddList(FileList, TFileSystemFileSource.GetFileSource);
 
       NewPage := Notebook.ActivePage;
-      NewPage.FileView.AddFileSource(SearchResultFS, SearchResultFS.GetRootDir);
+      NewPage.FileView.AddFileSource(flatViewFS, flatViewFS.GetRootDir);
       NewPage.FileView.FlatView := True;
       NewPage.MakeActive;
     except

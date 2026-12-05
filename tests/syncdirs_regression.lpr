@@ -9,7 +9,7 @@ uses
   {$IFDEF UNIX}cthreads, cwstring, BaseUnix,{$ENDIF}
   {$IFDEF LINUX}InitC,{$ENDIF}
   Interfaces, Forms, Classes, SysUtils, FileUtil, IntegerList, LazFileUtils,
-  uDCUtils, uGlobs, uGlobsPaths, uPixMapManager, uSpecialDir, uFile,
+  DCOSUtils, uDCUtils, uGlobs, uGlobsPaths, uPixMapManager, uSpecialDir, uFile,
   uFileSource, uFileSourceListOperation, uFileSourceOperation,
   uFileSourceCopyOperation, uFileSourceOperationTypes,
   uFileSourceOperationOptions, uFileSourceOperationUI, uFileSourceUtil, uFileSystemFileSource,
@@ -17,22 +17,21 @@ uses
   uWcxModule, uCryptProc, uFindEx, URIParser;
 
 type
-  TSyncDirsCallbacks = class(TObject, ISyncDirsTreeBuilderCallback,
-    ISyncDirsSynchronizerCallback, ISyncDirsFileProcessorWithUI)
+  TSyncDirsCallbacks = class(TObject, ISyncDirsCommonCallback,
+    ISyncDirsTreeBuilderCallback, ISyncDirsFileProcessorWithUI)
   public
     AbortScan, AbortSync, FailDelete: Boolean;
-    ExcludeName, ExcludeExtension, SelectedExcludeName: String;
-    function treeBuilderCheckRunning(const processMessages: Boolean): Boolean;
+    ExcludeName, ExcludeExtension: String;
+    function commonCheckRunning(const processMessages: Boolean = False): Boolean;
     function treeBuilderMaskFilt(const f: TFile): Boolean;
-    function treeBuilderSelectedFilt(const filename: String): Boolean;
     procedure onTreeBuilderUpdateProgress(const percent: Integer);
-    function synchronizerCheckRunning: Boolean;
     function fileProcessorWithUICopyFiles(const sourceFS, targetFS: IFileSource;
       var files: TFiles; const targetPath: String): Boolean;
     function fileProcessorWithUIDeleteFiles(const fs: IFileSource;
       var files: TFiles): Boolean;
-    function fileProcessorWithUIDeleteFile(const fs: IFileSource;
-      const f: TFile): Boolean;
+    function fileProcessorWithUICopyProperties(const targetFS: IFileSource;
+      const sourceFile: TFile; const targetFile: TFile;
+      const attrs: TCopyAttributesOptions): Boolean;
   end;
 
   TFailedListOperation = class(TFileSourceListOperation)
@@ -74,6 +73,8 @@ var
   Failures: Integer = 0;
   Scratch, Fixture, LeftRoot, RightRoot, OutsideRoot: String;
   Callbacks: TSyncDirsCallbacks;
+  // panel selection for "only selected"; empty lists when unused
+  SelectedFiles: uSyncDirsService.TDoubleFiles;
   FileSystem: IFileSource;
   TestFileSystem: TTestFileSystem;
   OperationUI: TTestOperationUI;
@@ -128,7 +129,8 @@ begin
   Callbacks.FailDelete := False;
   Callbacks.ExcludeName := '';
   Callbacks.ExcludeExtension := '';
-  Callbacks.SelectedExcludeName := '';
+  SelectedFiles[dsLeft].Clear;
+  SelectedFiles[dsRight].Clear;
   TestFileSystem.FailedListPath := '';
   TestFileSystem.FailedCreatePath := '';
   TestFileSystem.FailCopy := False;
@@ -136,10 +138,10 @@ begin
   OperationUI.Response := fsourAbort;
 end;
 
-function TSyncDirsCallbacks.treeBuilderCheckRunning(
+function TSyncDirsCallbacks.commonCheckRunning(
   const processMessages: Boolean): Boolean;
 begin
-  Result := not AbortScan;
+  Result := not (AbortScan or AbortSync);
 end;
 
 function TSyncDirsCallbacks.treeBuilderMaskFilt(const f: TFile): Boolean;
@@ -148,19 +150,8 @@ begin
     ((ExcludeExtension = '') or not SameText(ExtractFileExt(f.Name), ExcludeExtension));
 end;
 
-function TSyncDirsCallbacks.treeBuilderSelectedFilt(
-  const filename: String): Boolean;
-begin
-  Result := filename <> SelectedExcludeName;
-end;
-
 procedure TSyncDirsCallbacks.onTreeBuilderUpdateProgress(const percent: Integer);
 begin
-end;
-
-function TSyncDirsCallbacks.synchronizerCheckRunning: Boolean;
-begin
-  Result := not AbortSync;
 end;
 
 function TSyncDirsCallbacks.fileProcessorWithUICopyFiles(
@@ -187,27 +178,16 @@ function TSyncDirsCallbacks.fileProcessorWithUIDeleteFiles(
   begin
   end;
 begin
+  if FailDelete then
+    Exit(False);
   Result := TSyncDirsUtil.deleteFiles(fs, files, @NoopOperationHandle);
 end;
 
-function TSyncDirsCallbacks.fileProcessorWithUIDeleteFile(
-  const fs: IFileSource; const f: TFile): Boolean;
-var
-  Files: TFiles;
-  procedure NoopOperationHandle(const operation: TFileSourceOperation;
-    const state: TFileSourceOperationState);
-  begin
-  end;
+function TSyncDirsCallbacks.fileProcessorWithUICopyProperties(
+  const targetFS: IFileSource; const sourceFile: TFile; const targetFile: TFile;
+  const attrs: TCopyAttributesOptions): Boolean;
 begin
-  if FailDelete then
-    Exit(False);
-  Files := TFiles.Create('');
-  try
-    Files.Add(f.Clone);
-    Result := TSyncDirsUtil.deleteFiles(fs, Files, @NoopOperationHandle);
-  finally
-    Files.Free;
-  end;
+  Result := TSyncDirsUtil.copyProperties(targetFS, sourceFile, targetFile, attrs);
 end;
 
 procedure TFailedListOperation.MainExecute;
@@ -278,21 +258,40 @@ begin
     Result := inherited CreateCopyOutOperation(TargetFileSource, SourceFiles, TargetPath);
 end;
 
+function Sources(const LeftSource, RightSource: IFileSource): TDoubleFileSources;
+begin
+  Result[dsLeft] := LeftSource;
+  Result[dsRight] := RightSource;
+end;
+
+function Paths(const LeftPath, RightPath: String): TDoublePaths;
+begin
+  Result[dsLeft] := LeftPath;
+  Result[dsRight] := RightPath;
+end;
+
 procedure BuildTree(const Flags: TSyncDirsCompareFlags; out Tree: TTwoLevelTree;
   out Option: TSyncDirsCompareOption; out Sorter: TSyncDirsSortService;
-  out Builder: TSyncDirsTreeBuilder);
+  out Builder: TSyncDirsTreeBuilder;
+  const LeftSource: IFileSource = nil; const RightSource: IFileSource = nil;
+  const LeftPath: String = ''; const RightPath: String = '');
 begin
   Option := TSyncDirsCompareOption.Create(Flags);
   Sorter := TSyncDirsSortService.Create;
   Sorter.sortIndex := 0;
   Sorter.sortDesc := False;
   Tree := TTwoLevelTree.Create;
-  Builder := TSyncDirsTreeBuilder.Create(Callbacks, Sorter, Option);
-  Builder.fileSourceL := FileSystem;
-  Builder.fileSourceR := FileSystem;
-  Builder.baseDirL := LeftRoot;
-  Builder.baseDirR := RightRoot;
+  if LeftSource = nil then
+    Builder := TSyncDirsTreeBuilder.Create(Callbacks, Sorter, Option,
+      Sources(FileSystem, FileSystem), Paths(LeftRoot, RightRoot))
+  else
+    Builder := TSyncDirsTreeBuilder.Create(Callbacks, Sorter, Option,
+      Sources(LeftSource, RightSource), Paths(LeftPath, RightPath));
 end;
+
+const
+  AllFilters: TFilterFlags =
+    [ffCopyRight, ffCopyLeft, ffEqual, ffNotEqual, ffUnknown, ffDuplicate, ffSingle];
 
 function BuildFlat(const Flags: TSyncDirsCompareFlags;
   out Tree: TTwoLevelTree; out Flat: TFlatDirFileList;
@@ -302,12 +301,11 @@ var
   Builder: TSyncDirsTreeBuilder;
 begin
   BuildTree(Flags, Tree, Option, Sorter, Builder);
-  Flat := TFlatDirFileList.Create;
+  Flat := TFlatDirFileList.Create(Tree);
   try
-    Result := Builder.build(Tree);
+    Result := Builder.build(Tree, SelectedFiles);
     if Result then
-      Tree.filterFlatListWithFlags(Flat,
-        [ffCopyRight, ffCopyLeft, ffEqual, ffNotEqual, ffUnknown, ffDuplicate, ffSingle]);
+      TSyncDirsUtil.filterFlatListWithFlags(Tree, Flat, AllFilters);
   finally
     Builder.Free;
     Sorter.Free;
@@ -333,8 +331,9 @@ begin
   for I := 0 to Flat.Count - 1 do
   begin
     ItemPath := Flat.path(I);
-    if not Flat.fileSyncRec(I).isDir then
-      ItemPath := Flat.fileSyncRec(I).relPath + ItemPath;
+    // file records keep their directory without a trailing delimiter
+    if Flat.getSyncRec(I).isFile and (Flat.getSyncRec(I).relPath <> '') then
+      ItemPath := IncludeTrailingPathDelimiter(Flat.getSyncRec(I).relPath) + ItemPath;
     if ItemPath = Path then
       Exit(I);
   end;
@@ -345,12 +344,9 @@ procedure SyncFlat(const Flat: TFlatDirFileList; const Flags: TSyncDirsSyncFlags
 var
   Synchronizer: TSyncDirsSynchronizer;
 begin
-  Synchronizer := TSyncDirsSynchronizer.Create(Callbacks, Callbacks, Flat);
+  Synchronizer := TSyncDirsSynchronizer.Create(Callbacks, Callbacks, Flat,
+    Sources(FileSystem, FileSystem), Paths(LeftRoot, RightRoot));
   try
-    Synchronizer.leftFS := FileSystem;
-    Synchronizer.rightFS := FileSystem;
-    Synchronizer.leftBasePath := LeftRoot;
-    Synchronizer.rightBasePath := RightRoot;
     Synchronizer.sync(Flags);
   finally
     Synchronizer.Free;
@@ -469,12 +465,9 @@ begin
   Check(BuildFlat([cfSubdirs, cfEmptyDirs], Tree, Flat, Option),
     'compare empty-directory fixture');
   try
-    Synchronizer := TSyncDirsSynchronizer.Create(Callbacks, Callbacks, Flat);
+    Synchronizer := TSyncDirsSynchronizer.Create(Callbacks, Callbacks, Flat,
+      Sources(FileSystem, FileSystem), Paths(LeftRoot, RightRoot));
     try
-      Synchronizer.leftFS := FileSystem;
-      Synchronizer.rightFS := FileSystem;
-      Synchronizer.leftBasePath := LeftRoot;
-      Synchronizer.rightBasePath := RightRoot;
       Count := Synchronizer.count;
       Check((Count.copyToLeftCount = 3) and (Count.copyToRightCount = 2) and
         (Count.copyToLeftSize = 0) and (Count.copyToRightSize = 0),
@@ -499,7 +492,7 @@ var
   Flat: TFlatDirFileList;
   Option: TSyncDirsCompareOption;
   I, DirIndex: Integer;
-  DirRec: TDirSyncRec;
+  DirRec: TSyncDirRec;
 begin
   BeginFixture('filtered-child');
   WriteFixture(RightRoot + 'guard/visible.txt', 'delete');
@@ -511,7 +504,7 @@ begin
     DirIndex := Tree.indexOfDir('guard');
     Check(DirIndex >= 0, 'guard directory missing from tree');
     DirRec := Tree.dirItem(DirIndex).dirSyncRec;
-    Check(DirRec.fileCount(False) = 2,
+    Check(DirRec.fileCount(dsRight) = 2,
       'raw right-side child count omitted a mask-filtered file');
     SyncFlat(Flat, [sfDeleteRight]);
     Check(not FileExists(RightRoot + 'guard/visible.txt'),
@@ -527,14 +520,14 @@ begin
   BeginFixture('unselected-child');
   WriteFixture(RightRoot + 'visible.txt', 'delete');
   WriteFixture(RightRoot + 'unselected.dat', 'preserve');
-  Callbacks.SelectedExcludeName := 'unselected.dat';
+  SelectedFiles[dsRight].Add(TFileSystemFileSource.CreateFileFromFile(RightRoot + 'visible.txt'));
   Check(BuildFlat([cfSubdirs, cfEmptyDirs, cfAsymmetric, cfOnlySelected],
     Tree, Flat, Option), 'compare unselected-child fixture');
   try
     I := FindFlatPath(Flat, 'visible.txt');
     Check(I >= 0, 'selected file missing from flat tree');
     DirIndex := Tree.indexOfDir('');
-    Check((DirIndex >= 0) and (Tree.dirItem(DirIndex).dirSyncRec.fileCount(False) = 2),
+    Check((DirIndex >= 0) and (Tree.dirItem(DirIndex).dirSyncRec.fileCount(dsRight) = 2),
       'raw child count omitted an unselected file');
     SyncFlat(Flat, [sfDeleteRight]);
     Check(not FileExists(RightRoot + 'visible.txt'),
@@ -552,7 +545,7 @@ var
   Flat: TFlatDirFileList;
   Option: TSyncDirsCompareOption;
   Index: Integer;
-  Rec: TFileSyncRec;
+  Rec: TSyncRec;
 begin
   BeginFixture('late-child');
   ForceDirectories(RightRoot + 'vanish/empty');
@@ -574,7 +567,7 @@ begin
   try
     Index := FindFlatPath(Flat, 'refuse-delete.txt');
     Check(Index >= 0, 'deletion candidate missing');
-    Rec := Flat.fileSyncRec(Index);
+    Rec := Flat.getSyncRec(Index);
     Callbacks.FailDelete := True;
     SyncFlat(Flat, [sfDeleteRight]);
     Check(FileExists(RightRoot + 'refuse-delete.txt'),
@@ -665,7 +658,7 @@ begin
   TestFileSystem.FailedListPath := LeftRoot;
   BuildTree([cfSubdirs], Tree, Option, Sorter, Builder);
   try
-    Check(not Builder.build(Tree), 'partial failed listing reported success');
+    Check(not Builder.build(Tree, SelectedFiles), 'partial failed listing reported success');
     Check((Tree.Count = 0) and (Builder.lastError <> ''),
       'failed listing left an actionable partial tree');
   finally
@@ -679,7 +672,7 @@ begin
   RemoveDir(LeftRoot);
   BuildTree([cfSubdirs], Tree, Option, Sorter, Builder);
   try
-    Check(not Builder.build(Tree), 'missing root reported successful scan');
+    Check(not Builder.build(Tree, SelectedFiles), 'missing root reported successful scan');
     Check(Tree.Count = 0, 'missing root produced an actionable tree');
   finally
     Builder.Free;
@@ -694,7 +687,7 @@ begin
   TestFileSystem.FailedListPath := LeftRoot + 'denied';
   BuildTree([cfSubdirs], Tree, Option, Sorter, Builder);
   try
-    Check(not Builder.build(Tree), 'failed child listing reported success');
+    Check(not Builder.build(Tree, SelectedFiles), 'failed child listing reported success');
     Check(Tree.Count = 0, 'failed child listing left actionable partial data');
   finally
     Builder.Free;
@@ -809,7 +802,7 @@ var
   Option: TSyncDirsCompareOption;
   ParentIndex, ChildIndex, SiblingIndex: Integer;
   Indexes: TIntegerList;
-  Rec: TFileSyncRec;
+  Rec: TSyncRec;
 begin
   BeginFixture('clear-child');
   WriteFixture(RightRoot + 'a/b-child.txt', 'delete');
@@ -827,14 +820,14 @@ begin
     try
       Indexes.Add(ParentIndex);
       Flat.setNewAction(Indexes, srsDeleteRight);
-      Check(Flat.fileSyncRec(ChildIndex).action = srsDeleteRight,
+      Check(Flat.getSyncRec(ChildIndex).action = srsDeleteRight,
         'directory delete did not cascade to child');
       Indexes.Clear;
       Indexes.Add(ChildIndex);
       Flat.setNewAction(Indexes, srsDoNothing);
-      Check(Flat.fileSyncRec(ParentIndex).action = srsDoNothing,
+      Check(Flat.getSyncRec(ParentIndex).action = srsDoNothing,
         'clearing child deletion did not cancel ancestor action');
-      Check(Flat.fileSyncRec(SiblingIndex).action = srsDeleteRight,
+      Check(Flat.getSyncRec(SiblingIndex).action = srsDeleteRight,
         'clearing child action leaked to sibling-prefix directory');
     finally
       Indexes.Free;
@@ -853,7 +846,7 @@ begin
     ChildIndex := FindFlatPath(Flat, 'context/selected.txt');
     Check((ParentIndex >= 0) and (ChildIndex >= 0),
       'legacy directory header or child row missing');
-    Rec := Flat.fileSyncRec(ChildIndex);
+    Rec := Flat.getSyncRec(ChildIndex);
     Indexes := TIntegerList.Create;
     try
       Indexes.Add(ParentIndex);
@@ -898,22 +891,15 @@ var
 begin
   CompareFlags := [cfSubdirs, cfEmptyDirs, cfIgnoreDate];
   if sfDeleteRight in Flags then Include(CompareFlags, cfAsymmetric);
-  BuildTree(CompareFlags, Tree, Option, Sorter, Builder);
-  Flat := TFlatDirFileList.Create;
-  Synchronizer := TSyncDirsSynchronizer.Create(Callbacks, Callbacks, Flat);
+  BuildTree(CompareFlags, Tree, Option, Sorter, Builder,
+    LeftSource, RightSource, LeftPath, RightPath);
+  Flat := TFlatDirFileList.Create(Tree);
+  Synchronizer := TSyncDirsSynchronizer.Create(Callbacks, Callbacks, Flat,
+    Sources(LeftSource, RightSource), Paths(LeftPath, RightPath));
   try
-    Builder.fileSourceL := LeftSource;
-    Builder.fileSourceR := RightSource;
-    Builder.baseDirL := LeftPath;
-    Builder.baseDirR := RightPath;
-    Check(Builder.build(Tree), 'special-source comparison failed: ' + Builder.lastError);
-    Tree.filterFlatListWithFlags(Flat,
-      [ffCopyRight, ffCopyLeft, ffEqual, ffNotEqual, ffUnknown, ffDuplicate, ffSingle]);
-    Synchronizer.leftFS := LeftSource;
-    Synchronizer.rightFS := RightSource;
-    Synchronizer.leftBasePath := LeftPath;
-    Synchronizer.rightBasePath := RightPath;
-    Synchronizer.sync(Flags);
+    Check(Builder.build(Tree, SelectedFiles), 'special-source comparison failed: ' + Builder.lastError);
+    TSyncDirsUtil.filterFlatListWithFlags(Tree, Flat, AllFilters);
+    Check(Synchronizer.sync(Flags), 'special-source synchronization failed');
   finally
     Synchronizer.Free;
     Builder.Free;
@@ -925,6 +911,7 @@ end;
 procedure TestGioLocalFileSource;
 var
   GioSource: IFileSource;
+  Removed: Boolean;
 begin
   BeginFixture('gio-local');
   WriteFixture(RightRoot + 'payload/data.txt', 'GIO copy');
@@ -948,7 +935,8 @@ begin
     Check(not DirectoryExists(RightRoot + 'delete-empty'), 'nonrecursive GIO directory removal');
     ForceDirectories(RightRoot + 'uri-empty');
     Check(TSyncDirsUtil.deleteEmptyDirectory(GioSource,
-      GioSource.CurrentAddress + RightRoot + 'uri-empty'), 'GIO URI directory removal');
+      GioSource.CurrentAddress + RightRoot + 'uri-empty', Removed) and Removed,
+      'GIO URI directory removal');
     Check(not DirectoryExists(RightRoot + 'uri-empty'), 'GIO URI directory still exists');
   finally
     GioSource := nil;
@@ -1091,6 +1079,8 @@ begin
   TestFileSystem := TTestFileSystem.Create;
   FileSystem := TestFileSystem as IFileSource;
   Callbacks := TSyncDirsCallbacks.Create;
+  SelectedFiles[dsLeft] := TFiles.Create('');
+  SelectedFiles[dsRight] := TFiles.Create('');
   OperationUI := TTestOperationUI.Create;
   try
     RunCheck('nested copies and timestamp direction',
@@ -1123,6 +1113,8 @@ begin
     RunCheck('native listing ignores stale libc errno', @TestNativeListingStaleErrno);
   finally
     OperationUI.Free;
+    SelectedFiles[dsLeft].Free;
+    SelectedFiles[dsRight].Free;
     Callbacks.Free;
     FileSystem := nil;
     TestFileSystem := nil;

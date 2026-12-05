@@ -105,12 +105,12 @@ type
     }
     procedure DoSetFileList;
 
-    class function InternalMatchesFilter(const fs: IFileSource; aFile: TFile;
+    class function InternalMatchesFilter(const fs: IFileSource; aDisplayFile: TDisplayFile;
                                          const aFileFilter: String;
                                          const aFilterOptions: TQuickSearchOptions): Boolean;overload;
 
 
-    class function InternalMatchesFilter(const fs: IFileSource; aFile: TFile;
+    class function InternalMatchesFilter(const fs: IFileSource; aDisplayFile: TDisplayFile;
       const aMasks: TMaskList; const aFilterOptions: TQuickSearchOptions): Boolean;overload;
 
 
@@ -167,7 +167,7 @@ type
                                            aExistingDisplayFilesHashed: TStringHashListUtf8);
 
     class function MatchesFilter(const fs: IFileSource;
-                                 aFile: TFile;
+                                 aDisplayFile: TDisplayFile;
                                  aFileFilter: String;
                                  const aFilterOptions: TQuickSearchOptions): Boolean;
   end;
@@ -520,11 +520,20 @@ begin
       Exit;
 
     // Retrieve RetrievableFileProperties which used in sorting
-    if FFilePropertiesNeeded <> [] then
+    if (FFilePropertiesNeeded <> []) and Assigned(FileSourceFiles) then
     begin
       for I:= 0 to FileSourceFiles.Count - 1 do
         FFileSource.RetrieveProperties(FileSourceFiles[I], FFilePropertiesNeeded, FVariantProperties);
     end;
+
+    // MakeAllDisplayFileList transfers the TFile objects to FAllDisplayFiles one
+    // by one, and each TDisplayFile destroys the TFile it was given. Give up
+    // ownership before that starts: if the transfer is interrupted midway by an
+    // exception, the files not reached yet are leaked, whereas holding ownership
+    // until after the loop would leave both lists owning the transferred ones and
+    // free them twice in the finally block below.
+    if Assigned(FileSourceFiles) then
+      FileSourceFiles.OwnsObjects := False;
 
     // Make display file list from file source file list.
     if Assigned(FAllDisplayFiles) and Assigned(FExistingDisplayFilesHashed) then
@@ -542,10 +551,6 @@ begin
         FAllDisplayFiles := TDisplayFiles.Create(True);
       MakeAllDisplayFileList(FFileSource, FileSourceFiles, FAllDisplayFiles, FSortings);
     end;
-
-    // By now the TFile objects have been transfered to FAllDisplayFiles.
-    if Assigned(FileSourceFiles) then
-      FileSourceFiles.OwnsObjects := False;
 
     {$IFDEF timeFileView}
     filelistPrintTime('Made sorted disp.lst: ');
@@ -581,12 +586,14 @@ end;
 
 class function TFileListBuilder.InternalMatchesFilter(
   const fs: IFileSource;
-  aFile: TFile;
+  aDisplayFile: TDisplayFile;
   const aFileFilter: String;
   const aFilterOptions: TQuickSearchOptions): Boolean;
 var
+  AFile: TFile;
   AOptions: TMaskOptions = [];
 begin
+  AFile:= aDisplayFile.FSFile;
   if (gShowSystemFiles = False) and fs.IsSystemFile(AFile) and (AFile.Name <> '..') then
     Result := True
 
@@ -617,7 +624,7 @@ begin
       if (aFilterOptions.SearchCase = qscSensitive) then
         AOptions += [moCaseSensitive];
 
-      if MatchesMask(AFile.Name,
+      if MatchesMask(aDisplayFile.DisplayName,
                      aFileFilter,
                      AOptions)
       then
@@ -630,10 +637,13 @@ end;
 
 class function TFileListBuilder.InternalMatchesFilter(
   const fs: IFileSource;
-  aFile: TFile;
+  aDisplayFile: TDisplayFile;
   const aMasks: TMaskList;
   const aFilterOptions: TQuickSearchOptions): Boolean;
+var
+  AFile: TFile;
 begin
+  AFile:= aDisplayFile.FSFile;
   if (gShowSystemFiles = False) and fs.IsSystemFile(AFile) and (AFile.Name <> '..') then
     Result := True
 
@@ -659,7 +669,7 @@ begin
     else
     begin
       // Match the file name and Pinyin letter
-      if aMasks.Matches(AFile.Name) then
+      if aMasks.Matches(ADisplayFile.DisplayName) then
          Result := False;
     end;
   end
@@ -707,7 +717,6 @@ class procedure TFileListBuilder.MakeDisplayFileList(
 var
   S: String;
   I: Integer;
-  AFile: TFile;
   AFilter: Boolean;
   Masks: TMaskList;
   AOptions: TMaskOptions = [moPinyin];
@@ -731,10 +740,8 @@ begin
 
     for I := 0 to allDisplayFiles.Count - 1 do
     begin
-      AFile := allDisplayFiles[I].FSFile;
-
       try
-        AFilter := InternalMatchesFilter(fs, AFile, Masks, aFilterOptions);
+        AFilter := InternalMatchesFilter(fs, allDisplayFiles[I], Masks, aFilterOptions);
       except
         on EConvertError do
           aFileFilter := EmptyStr;
@@ -863,13 +870,13 @@ end;
 
 class function TFileListBuilder.MatchesFilter(
   const fs: IFileSource;
-  aFile: TFile;
+  aDisplayFile: TDisplayFile;
   aFileFilter: String;
   const aFilterOptions: TQuickSearchOptions): Boolean;
 begin
   aFileFilter := PrepareFilter(aFileFilter, aFilterOptions);
   try
-    Result := InternalMatchesFilter(fs, AFile, aFileFilter, aFilterOptions);
+    Result := InternalMatchesFilter(fs, aDisplayFile, aFileFilter, aFilterOptions);
   except
     on EConvertError do
       Result := False;

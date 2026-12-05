@@ -106,7 +106,7 @@ type
 
 const
   faInvalidAttributes = TFileAttrs(-1);
-  CopyAttributesOptionCopyAll = [caoCopyAttributes, caoCopyTime, caoCopyOwnership];
+  CopyAttributesOptionCopyAll = [caoCopyAttributes, caoCopyXattributes, caoCopyTime, caoCopyOwnership];
 
 {en
    Is file a directory
@@ -317,6 +317,13 @@ function CreateHardLink(const Path, LinkName: String) : Boolean;
    @returns(The function returns @true if successful, @false otherwise)
 }
 function CreateSymLink(const Path, LinkName: string; Attr: UInt32 = faInvalidAttributes) : Boolean;
+{en
+   Creates a Unix symbolic link.
+   @param(Path Name of file)
+   @param(LinkName Name of symbolic link)
+   @returns(The function returns @true if successful, @false otherwise)
+}
+function CreateSymLinkUnix(const Path, LinkName: String): Boolean;
 {en
    Read destination of symbolic link
    @param(LinkName Name of symbolic link)
@@ -1124,11 +1131,17 @@ end;
 var
   CurrentModificationTime, CurrentCreationTime, CurrentLastAccessTime: DCBasicTypes.TFileTimeEx;
 begin
+  if (ModificationTime=TFileTimeExNull) and (CreationTime=TFileTimeExNull) and (LastAccessTime=TFileTimeExNull) then
+    Exit(True);
+
   if mbFileGetTime(FileName, CurrentModificationTime, CurrentCreationTime, CurrentLastAccessTime) then
   begin
-    if ModificationTime<>TFileTimeExNull then CurrentModificationTime:= ModificationTime;
-    if CreationTime<>TFileTimeExNull then CurrentCreationTime:= CreationTime;
-    if LastAccessTime<>TFileTimeExNull then CurrentLastAccessTime:= LastAccessTime;
+    if ModificationTime<>TFileTimeExNull then
+      CurrentModificationTime:= ModificationTime;
+    if CreationTime<>TFileTimeExNull then
+      CurrentCreationTime:= CreationTime;
+    if LastAccessTime<>TFileTimeExNull then
+      CurrentLastAccessTime:= LastAccessTime;
     Result := DC_FileSetTime(FileName, CurrentModificationTime, CurrentCreationTime, CurrentLastAccessTime);
   end
   else
@@ -2103,6 +2116,17 @@ begin
   wsPath:= CeUtf8ToUtf16(Path);
   wsLinkName:= UTF16LongName(LinkName);
   Result:= DCNtfsLinks.CreateSymlink(wsPath, wsLinkName, Attr);
+end;
+{$ELSE}
+begin
+  Result := (fpsymlink(PAnsiChar(CeUtf8ToSys(Path)), PAnsiChar(CeUtf8ToSys(LinkName)))=0);
+end;
+{$ENDIF}
+
+function CreateSymLinkUnix(const Path, LinkName: String): Boolean;
+{$IFDEF MSWINDOWS}
+begin
+  Result:= DCNtfsLinks.CreateSymLinkUnix(Path, UTF16LongName(LinkName));
 end;
 {$ELSE}
 begin

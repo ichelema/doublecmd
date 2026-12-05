@@ -197,7 +197,7 @@ begin
       FAllDisplayFiles.List.Insert(InsAll, DF);
       Inc(InsAll);
       if (InsVis > 0) and
-         (not TFileListBuilder.MatchesFilter(FileSource, DF.FSFile, FileFilter, FilterOptions)) then
+         (not TFileListBuilder.MatchesFilter(FileSource, DF, FileFilter, FilterOptions)) then
       begin
         FFiles.List.Insert(InsVis, DF);
         Inc(InsVis);

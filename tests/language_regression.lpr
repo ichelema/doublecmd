@@ -5,7 +5,8 @@
   TPOFile parser Double Commander uses at runtime, then asserts that every
   catalog carries exactly the identifiers of the template, that the fork's
   Tree File View strings survived regeneration (Italian translated) and that
-  strings of upstream features not integrated in the fork are gone.
+  strings of upstream features once left out by ICH-125, and brought in by
+  the upstream merge, are back.
 
   Build and run from the repository root:
 
@@ -23,7 +24,7 @@ const
   LangDir = 'language/';
   TreeCaption = 'tfrmmain.acttreefileview.caption';
   TreeHint = 'tfrmmain.acttreefileview.hint';
-  NotInFork: array[0..2] of String = (
+  MergedFromUpstream: array[0..2] of String = (
     'tfrmoptionscolors.lbldirselection.caption',
     'tfrmoptionstabs.cbtabsunavailablemarker.caption',
     'tfrmsyncdirsperformdlg.chkverify.caption');
@@ -59,8 +60,8 @@ begin
   Check(PotIds.Count > 1000, 'template looks empty');
   Check(PotIds.IndexOf(TreeCaption) >= 0, 'template misses ' + TreeCaption);
   Check(PotIds.IndexOf(TreeHint) >= 0, 'template misses ' + TreeHint);
-  for Id in NotInFork do
-    Check(PotIds.IndexOf(Id) < 0, 'template still has ' + Id);
+  for Id in MergedFromUpstream do
+    Check(PotIds.IndexOf(Id) >= 0, 'template misses ' + Id);
 
   Files := FindAllFiles(LangDir, 'doublecmd.*.po', False);
   Files.Sort;

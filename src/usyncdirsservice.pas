@@ -8,11 +8,12 @@ interface
 
 uses
   Classes, SysUtils, SysConst, syncobjs, IntegerList,
-  LazFileUtils, {$IFDEF UNIX}BaseUnix,{$ENDIF}
-  DCStrUtils, DCOSUtils, DCClassesUtf8, uDCUtils,
+  LazFileUtils,
+  DCStrUtils, DCOSUtils, DCClassesUtf8, uDCUtils, uAdministrator,
   uDebug, uGlobs,
-  uFile, uFileSource, uFileSourceManager, uFileSourceUtil,
-  uFileSourceProperty, uFileSourceOperation, uFileSourceListOperation, uFileSourceCopyOperation, uFileSourceOperationTypes,
+  uFile, uFileProperty,
+  uFileSource, uFileSourceManager, uFileSourceUtil, uFileSystemFileSource,
+  uFileSourceOperation, uFileSourceCopyOperation, uFileSourceOperationTypes,
   uSyncDirsModel;
 
 const
@@ -34,6 +35,12 @@ const
 
 type
 
+  TDoubleFileSources = array [TDoubleSide] of IFileSource;
+
+  TDoublePaths = array [TDoubleSide] of String;
+
+  TDoubleFiles = array [TDoubleSide] of TFiles;
+
   { TSyncDirsOperationHandle }
 
   TSyncDirsOperationHandle = procedure ( const operation: TFileSourceOperation; const state: TFileSourceOperationState ) is nested;
@@ -45,14 +52,19 @@ type
     class function consultCopyOperation(var params: TFileSourceConsultParams): Boolean;
     class function consultAndConfirmCopyOperation(var params: TFileSourceConsultParams): Boolean;
     class function supportsSyncDirs(const sourceFS: IFileSource; const targetFS: IFileSource): Boolean;
-    class function listDirectory(const fs: IFileSource; const path: String;
-      out files: TFiles): Boolean;
-    class function isLiveDirectoryEmpty(const fs: IFileSource; const path: String;
-      out isEmpty: Boolean): Boolean;
-    class function deleteEmptyDirectory(const fs: IFileSource; const path: String): Boolean;
-    class function createDirectory(const fs: IFileSource; const path: String;
-      const operationHandle: TSyncDirsOperationHandle): Boolean;
+    class function supportsCompareByContent(const fileSources: TDoubleFileSources): Boolean; inline;
+    class function supportsVerify(const fileSources: TDoubleFileSources): Boolean; inline;
+    class function supportsCopyProperties(const fileSources: TDoubleFileSources): Boolean; inline;
+    class function isBothFileSystemFileSource(const fileSources: TDoubleFileSources): Boolean; inline;
+    class function listDirectory(const fs: IFileSource; const path: String; out files: TFiles): Boolean;
+    class function isLiveDirectoryEmpty(const fs: IFileSource; const path: String; out isEmpty: Boolean): Boolean;
+    class function deleteEmptyDirectory(const fs: IFileSource; const path: String; out removed: Boolean): Boolean;
   public
+    class procedure filterFlatListWithFlags(
+      const fullTree: TTwoLevelTree;
+      const filterList: TFlatDirFileList;
+      const filterFlags: TFilterFlags );
+
     class function selectionToStringList(
       const filteredList: TFlatDirFileList;
       const indexes: TIntegerList;
@@ -68,6 +80,17 @@ type
       const fs: IFileSource;
       var files: TFiles;
       const operationHandle: TSyncDirsOperationHandle ): Boolean;
+    class function forceDirectories(
+      const childRec: TSyncRec;
+      const fullTree: TTwoLevelTree;
+      const side: TDoubleSide;
+      const fs: IFileSource;
+      const baseDir: String ): Boolean;
+    class function copyProperties(
+      const targetFS: IFileSource;
+      const sourceFile: TFile;
+      const targetFile: TFile;
+      const attrs: TCopyAttributesOptions ): Boolean;
   end;
 
   { ISyncDirsFileProcessorWithUI }
@@ -81,9 +104,11 @@ type
     function fileProcessorWithUIDeleteFiles(
       const fs: IFileSource;
       var files: TFiles): Boolean;
-    function fileProcessorWithUIDeleteFile(
-      const fs: IFileSource;
-      const f: TFile): Boolean;
+    function fileProcessorWithUICopyProperties(
+      const targetFS: IFileSource;
+      const sourceFile: TFile;
+      const targetFile: TFile;
+      const attrs: TCopyAttributesOptions ): Boolean;
   end;
 
   { TSyncDirsSortService }
@@ -100,28 +125,34 @@ type
     property sortDesc: Boolean write _sortDesc;
   end;
 
-  { TSyncDirsDeleteService }
+  { ISyncDirsCommonCallback }
 
-  TSyncDirsDeleteService = class
+  ISyncDirsCommonCallback = interface
+    function commonCheckRunning( const processMessages: Boolean = False ): Boolean;
+  end;
+
+  { TSyncDirsCommonService }
+
+  TSyncDirsCommonService = class
   private
+    _callback: ISyncDirsCommonCallback;
     _fileProcessor: ISyncDirsFileProcessorWithUI;
     _filteredList: TFlatDirFileList;
-    _leftFS: IFileSource;
-    _rightFS: IFileSource;
+    _fileSources: TDoubleFileSources;
   public
-    constructor Create( const fileProcessor: ISyncDirsFileProcessorWithUI; const filteredList: TFlatDirFileList );
-    procedure delete( const indexes: TIntegerList; const deleteLeft: Boolean; const deleteRight: Boolean );
+    constructor Create( const callback: ISyncDirsCommonCallback; const fileProcessor: ISyncDirsFileProcessorWithUI; const filteredList: TFlatDirFileList; const fileSources: TDoubleFileSources );
+    function delete( const indexes: TIntegerList; const deleteLeft: Boolean; const deleteRight: Boolean ): Boolean;
+    function deleteAllEmptyDirs( const side: TDoubleSide ): Boolean;
+    procedure copyProperties( const indexes: TIntegerList; const targetSide: TDoubleSide; const attrs: TCopyAttributesOptions);
 
-    property leftFS: IFileSource write _leftFS;
-    property rightFS: IFileSource write _rightFS;
+    property leftFS: IFileSource read _fileSources[dsLeft];
+    property rightFS: IFileSource read _fileSources[dsRight];
   end;
 
   { ISyncDirsTreeBuilderCallback }
 
-  ISyncDirsTreeBuilderCallback = interface
-    function treeBuilderCheckRunning( const processMessages: Boolean ): Boolean;
+  ISyncDirsTreeBuilderCallback = interface( ISyncDirsCommonCallback )
     function treeBuilderMaskFilt( const f: TFile ): Boolean;
-    function treeBuilderSelectedFilt( const filename: String ): Boolean;
     procedure onTreeBuilderUpdateProgress( const percent: Integer );
   end;
 
@@ -132,65 +163,56 @@ type
     _callback: ISyncDirsTreeBuilderCallback;
     _sortedService: TSyncDirsSortService;
     _compareOption: TSyncDirsCompareOption;
-    _baseDirL: String;
-    _baseDirR: String;
-    _fileSourceL: IFileSource;
-    _fileSourceR: IFileSource;
-    _leftFirst: Boolean;
-    _rightFirst: Boolean;
+    _fileSources: TDoubleFileSources;
+    _basePaths: TDoublePaths;
+    _selectedList: TStringListEx;
     _lastError: String;
+  private
+    procedure fillSelectedList( const fileSources: TDoubleFileSources; const selectedFiles: TDoubleFiles );
+    function isSelectedFile( const fs: IFileSource; const f: TFile ): Boolean;
   public
     constructor Create(
       const callback: ISyncDirsTreeBuilderCallback;
       const sortService: TSyncDirsSortService;
-      const compareOption: TSyncDirsCompareOption );
-    function build( const FFullTree: TTwoLevelTree ): Boolean;
+      const compareOption: TSyncDirsCompareOption;
+      const fileSources: TDoubleFileSources;
+      const basePaths: TDoublePaths );
+    destructor Destroy; override;
+    function build( const FFullTree: TTwoLevelTree; const selectedFiles: TDoubleFiles ): Boolean;
 
-    property baseDirL: String write _baseDirL;
-    property baseDirR: String write _baseDirR;
-    property fileSourceL: IFileSource write _fileSourceL;
-    property fileSourceR: IFileSource write _fileSourceR;
     property lastError: String read _lastError;
-  end;
-
-  { ISyncDirsSynchronizerCallback }
-
-  ISyncDirsSynchronizerCallback = interface
-    function synchronizerCheckRunning: Boolean;
   end;
 
   { TSyncDirsSynchronizer }
 
   TSyncDirsSynchronizer = class
   private
-    _callback: ISyncDirsSynchronizerCallback;
+    _callback: ISyncDirsCommonCallback;
     _fileProcessor: ISyncDirsFileProcessorWithUI;
     _filteredList: TFlatDirFileList;
-    _leftFS: IFileSource;
-    _rightFS: IFileSource;
-    _leftBasePath: String;
-    _rightBasePath: String;
+    _fileSources: TDoubleFileSources;
+    _basePaths: TDoublePaths;
   public
     constructor Create(
-      const callback: ISyncDirsSynchronizerCallback;
+      const callback: ISyncDirsCommonCallback;
       const fileProcessor: ISyncDirsFileProcessorWithUI;
-      const filteredList: TFlatDirFileList );
+      const filteredList: TFlatDirFileList;
+      const fileSources: TDoubleFileSources;
+      const basePaths: TDoublePaths );
     function count: TSyncDirsSyncCount;
-    procedure sync( const syncFlags: TSyncDirsSyncFlags );
+    function sync( const syncFlags: TSyncDirsSyncFlags ): Boolean;
 
-    property leftFS: IFileSource write _leftFS;
-    property rightFS: IFileSource write _rightFS;
-    property leftBasePath: String write _leftBasePath;
-    property rightBasePath: String write _rightBasePath;
+    property leftFS: IFileSource read _fileSources[dsLeft];
+    property rightFS: IFileSource read _fileSources[dsRight];
   end;
 
   { ISyncDirsCheckContentThreadCallback }
 
-  ISyncDirsCheckContentThreadCallback = interface
+  ISyncDirsCheckContentThreadCallback = interface( ISyncDirsCommonCallback )
     procedure onCheckContentThreadStart;
     procedure onCheckContentThreadFinish;
     procedure onCheckContentThreadReapplyFilter;
-    procedure onCheckContentThreadCountUpdated( const equalInc: Integer; const notEqInc: Integer );
+    procedure onCheckContentThreadCountUpdated( const totalInc: Integer; const equalInc: Integer; const notEqInc: Integer );
   end;
 
   { TSyncDirsCheckContentThread }
@@ -198,31 +220,40 @@ type
   TSyncDirsCheckContentThread = class( TThread )
   private
     _fullTree: TTwoLevelTree;
+    _filterFlags: TFilterFlags;
     _callback: ISyncDirsCheckContentThreadCallback;
-    _done: Boolean;
     _mutex: TCriticalSection;
     _statistics: TFileSourceCopyOperationStatistics;
   protected
     procedure Execute; override;
     procedure UpdateStatistics(var NewStatistics: TFileSourceCopyOperationStatistics);
   public
-    constructor Create(const fullTree: TTwoLevelTree; const callback: ISyncDirsCheckContentThreadCallback);
+    constructor Create(const fullTree: TTwoLevelTree; const filterFlags: TFilterFlags; const callback: ISyncDirsCheckContentThreadCallback);
     destructor Destroy; override;
     function RetrieveStatistics: TFileSourceCopyOperationStatistics;
-    property Done: Boolean read _done;
   end;
+
+  function otherSide(const side: TDoubleSide): TDoubleSide; inline;
 
 implementation
 
 uses
-  FileUtil, uFileProcs, uOSUtils, uFileSystemFileSource, uAdministrator,
-  uWfxPluginFileSource, uShowMsg, uLng
-  {$IFDEF UNIX}
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
+  uFileSourceProperty, uFileSourceListOperation, uWfxPluginFileSource, uShowMsg, uLng
+  {$IF DEFINED(UNIX) AND NOT (DEFINED(DARWIN) OR DEFINED(HAIKU))}
   , uGioFileSource, uGio, uGio2, uGLib2, uGObject2, uGioFileSourceUtil
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   , uShellFileSource
   {$ENDIF};
+
+function otherSide(const side: TDoubleSide): TDoubleSide;
+begin
+  if side = dsLeft then
+    Result:= dsRight
+  else
+    Result:= dsLeft;
+end;
 
 { TSyncDirsUtil }
 
@@ -256,6 +287,7 @@ class function TSyncDirsUtil.supportsSyncDirs(
 var
   params: TFileSourceConsultParams;
 begin
+  // WFX and Windows Shell listings give no reliable complete-enumeration signal
   Result:= False;
   if sourceFS.IsClass(TWfxPluginFileSource) or targetFS.IsClass(TWfxPluginFileSource) then
     Exit;
@@ -263,14 +295,14 @@ begin
   if sourceFS.IsClass(TShellFileSource) or targetFS.IsClass(TShellFileSource) then
     Exit;
   {$ENDIF}
-  if not (fsoList in sourceFS.GetOperationsTypes) or
-     not (fsoList in targetFS.GetOperationsTypes) then
+  if NOT (fsoList in sourceFS.GetOperationsTypes) or
+     NOT (fsoList in targetFS.GetOperationsTypes) then
     Exit;
   params:= Default(TFileSourceConsultParams);
   params.sourceFS:= sourceFS;
   params.targetFS:= targetFS;
   Result:= consultCopyOperation(params) and Assigned(params.resultFS);
-  if not Result then
+  if NOT Result then
     Exit;
   params:= Default(TFileSourceConsultParams);
   params.sourceFS:= targetFS;
@@ -278,6 +310,27 @@ begin
   Result:= consultCopyOperation(params) and Assigned(params.resultFS);
 end;
 
+class function TSyncDirsUtil.supportsCompareByContent( const fileSources: TDoubleFileSources ): Boolean;
+begin
+  Result:= self.isBothFileSystemFileSource(fileSources);
+end;
+
+class function TSyncDirsUtil.supportsVerify( const fileSources: TDoubleFileSources ): Boolean;
+begin
+  Result:= self.isBothFileSystemFileSource(fileSources);
+end;
+
+class function TSyncDirsUtil.supportsCopyProperties( const fileSources: TDoubleFileSources ): Boolean;
+begin
+  Result:= self.isBothFileSystemFileSource(fileSources);
+end;
+
+class function TSyncDirsUtil.isBothFileSystemFileSource( const fileSources: TDoubleFileSources ): Boolean;
+begin
+  Result:= fileSources[dsLeft].IsClass(TFileSystemFileSource) AND fileSources[dsRight].IsClass(TFileSystemFileSource);
+end;
+
+// unlike IFileSource.GetFiles(), fails if the listing is incomplete
 class function TSyncDirsUtil.listDirectory(const fs: IFileSource;
   const path: String; out files: TFiles): Boolean;
 var
@@ -300,19 +353,19 @@ begin
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   if fspDirectAccess in fs.Properties then
-    if not mbFileAccess(fs.GetRealPath(path), fmOpenRead) then
+    if NOT mbFileAccess(fs.GetRealPath(path), fmOpenRead) then
       Exit;
   {$ENDIF}
   listPath:= path;
-  {$IFDEF UNIX}
+  {$IF DEFINED(UNIX) AND NOT (DEFINED(DARWIN) OR DEFINED(HAIKU))}
   if fs.IsClass(TGioFileSource) and StrBegins(listPath, fs.CurrentAddress) then
     Delete(listPath, 1, Length(fs.CurrentAddress));
   {$ENDIF}
   operation:= fs.CreateListOperation(listPath);
-  if not Assigned(operation) then
+  if NOT Assigned(operation) then
     Exit;
   try
-    if not (operation is TFileSourceListOperation) then
+    if NOT (operation is TFileSourceListOperation) then
       Exit;
     listOperation:= TFileSourceListOperation(operation);
     listOperation.Execute;
@@ -333,7 +386,7 @@ var
 begin
   isEmpty:= False;
   Result:= listDirectory(fs, path, files);
-  if not Result then
+  if NOT Result then
     Exit;
   try
     isEmpty:= True;
@@ -348,35 +401,42 @@ begin
   end;
 end;
 
+// removes the directory only if a fresh listing is empty, never recursively;
+// a non-empty directory is kept and is not an error
 class function TSyncDirsUtil.deleteEmptyDirectory(const fs: IFileSource;
-  const path: String): Boolean;
+  const path: String; out removed: Boolean): Boolean;
 var
   empty: Boolean;
-  {$IFDEF UNIX}
+  {$IF DEFINED(UNIX) AND NOT (DEFINED(DARWIN) OR DEFINED(HAIKU))}
   fileHandle: PGFile;
   error: PGError;
   uri: String;
   {$ENDIF}
 begin
+  removed:= False;
   Result:= False;
-  if not isLiveDirectoryEmpty(fs, path, empty) then
+  if NOT isLiveDirectoryEmpty(fs, path, empty) then
     Exit;
-  if not empty then
+  if NOT empty then
     Exit(True);
-  if fs.IsClass(TFileSystemFileSource) then
-    Exit(RemoveDirectoryUAC(fs.GetRealPath(path)));
-  {$IFDEF UNIX}
+  if fs.IsClass(TFileSystemFileSource) then begin
+    Result:= RemoveDirectoryUAC(fs.GetRealPath(path));
+    removed:= Result;
+    Exit;
+  end;
+  {$IF DEFINED(UNIX) AND NOT (DEFINED(DARWIN) OR DEFINED(HAIKU))}
   if fs.IsClass(TGioFileSource) then
   begin
     uri:= path;
-    if not StrBegins(uri, fs.CurrentAddress) then
+    if NOT StrBegins(uri, fs.CurrentAddress) then
       uri:= fs.CurrentAddress + uri;
     fileHandle:= GioNewFile(uri);
-    if not Assigned(fileHandle) then
-      Exit(False);
+    if NOT Assigned(fileHandle) then
+      Exit;
     error:= nil;
     try
       Result:= g_file_delete(fileHandle, nil, @error);
+      removed:= Result;
       if Assigned(error) then
         ShowError(error);
     finally
@@ -385,80 +445,67 @@ begin
     Exit;
   end;
   {$ENDIF}
+  // e.g. WCX deletes directories recursively by wildcard
   msgWarning(rsMsgErrNotSupported);
 end;
 
-class function TSyncDirsUtil.createDirectory(const fs: IFileSource;
-  const path: String; const operationHandle: TSyncDirsOperationHandle): Boolean;
-var
-  dirPath,
-  parentPath, tempDir, tempPath: String;
-  files: TFiles;
-  params: TFileSourceConsultParams;
-  operation: TFileSourceOperation;
-  exists: TFileSourceExistsResult;
-begin
-  if path = EmptyStr then
-    dirPath:= fs.GetRootDir
-  else
-    dirPath:= path;
-  Result:= fs.CreateDirectory(dirPath);
-  if Result then
-    Exit;
-  exists:= fs.FileSystemEntryExists(dirPath, [TFileSourceExistsOption.needDir]);
-  if exists = TFileSourceExistsResult.exists then
-    Exit(True);
+class procedure TSyncDirsUtil.filterFlatListWithFlags(
+  const fullTree: TTwoLevelTree;
+  const filterList: TFlatDirFileList;
+  const filterFlags: TFilterFlags );
 
-  if fs.IsPathAtRoot(dirPath) then
-    Exit(False);
-  parentPath:= ExcludeBackPathDelimiter(GetParentDir(dirPath));
-  if (parentPath <> EmptyStr) and (parentPath <> dirPath) and
-     not createDirectory(fs, parentPath, operationHandle) then
-    Exit(False);
+  function isMatching(const rec: TSyncRec): Boolean;
+  begin
+    if rec.state = srsDeleted then
+      Exit(False);
 
-  if not (fsoCopyIn in fs.GetOperationsTypes) then
-    Exit(False);
-  tempDir:= GetTempName(GetTempFolderDeletableAtTheEnd, EmptyStr);
-  files:= nil;
-  try
-    tempPath:= IncludeTrailingPathDelimiter(tempDir) + GetLastDir(dirPath);
-    if not mbForceDirectory(tempPath) then
-      Exit(False);
-    files:= TFiles.Create(tempDir);
-    files.Add(TFileSystemFileSource.CreateFileFromFile(tempPath));
-    params:= Default(TFileSourceConsultParams);
-    params.sourceFS:= TFileSystemFileSource.GetFileSource;
-    params.targetFS:= fs;
-    params.files:= files;
-    params.targetPath:= parentPath;
-    if not consultAndConfirmCopyOperation(params) or
-       (params.resultOperationType <> fsoCopyIn) or
-       not Assigned(params.resultFS) then
-      Exit(False);
-    try
-      operation:= params.resultFS.CreateCopyInOperation(
-        params.sourceFS, params.files, params.resultTargetPath);
-    finally
-      files:= params.files;
-    end;
-    if not Assigned(operation) then
-      Exit(False);
-    operation.AbortOnSkip:= True;
-    try
-      operationHandle(operation, TFileSourceOperationState.fsosStarting);
-      try
-        operation.Execute;
-        Result:= operation.Result = fsorFinished;
-      finally
-        operationHandle(operation, TFileSourceOperationState.fsosStopped);
-      end;
-    finally
-      operation.Free;
-    end;
-  finally
-    files.Free;
-    DeleteDirectory(tempDir, False);
+    Result:=
+      ((rec.hasFileOnOnlyOneSide and (ffSingle in filterFlags)) or
+       (rec.hasFilesOnBothSides and (ffDuplicate in filterFlags)))
+       and
+       (((rec.state = srsCopyToLeft) or (rec.action = srsCopyToLeft)) and (ffCopyLeft in filterFlags) or
+        ((rec.state = srsCopyToRight) or (rec.action = srsCopyToRight)) and (ffCopyRight in filterFlags) or
+        (rec.state = srsDeleteLeft) and (ffCopyRight in filterFlags) or
+        (rec.state = srsDeleteRight) and (ffCopyLeft in filterFlags) or
+        (rec.state = srsEqual) and (ffEqual in filterFlags) or
+        (rec.state = srsNotEq) and (ffNotEqual in filterFlags) or
+        (rec.state = srsUnknown) and (ffUnknown in filterFlags));
   end;
+
+  function isDirMatching(const syncRec: TSyncRec): Boolean;
+  begin
+    if syncRec.state = srsDeleted then begin
+      Result:= False;
+    end else if syncRec.state = srsDoNothing then begin
+      Result:= True;
+    end else begin
+      Result:= isMatching(syncRec);
+    end;
+  end;
+
+var
+  dirIndex: Integer;
+  fileIndex: Integer;
+  rec: TSyncRec;
+  currentDirItem: TTwoLevelTreeDirItem;
+  currentDirPath: String;
+begin
+  filterList.Clear;
+  for dirIndex:= 0 to fullTree.Count-1 do begin
+    currentDirItem:= fullTree.dirItem( dirIndex );
+    currentDirPath:= fullTree.dirPath( dirIndex );
+    if currentDirPath <> EmptyStr then begin
+      rec:= currentDirItem.dirSyncRec;
+      if isDirMatching(rec) then
+        filterList.addPath( IncludeTrailingPathDelimiter(currentDirPath), rec );
+    end;
+    for fileIndex:= 0 to currentDirItem.fileCount-1 do begin
+      rec:= currentDirItem.getSyncRec( fileIndex );
+      if isMatching(rec) then
+        filterList.addPath( currentDirItem.files[fileIndex], rec );
+    end;
+  end;
+  filterList.clearInvisibleDirs;
 end;
 
 class function TSyncDirsUtil.selectionToStringList(
@@ -469,35 +516,31 @@ class function TSyncDirsUtil.selectionToStringList(
   procedure PrintRow(sl: TStringList; R: Integer);
   var
     s: string;
-    SyncRec: TFileSyncRec;
+    rec: TSyncRec;
   begin
-    SyncRec := filteredList.fileSyncRec(R);
-    if SyncRec.isDir then
+    rec := filteredList.getSyncRec(R);
+    if rec.isDir then
     begin
       s := filteredList.path(R);
       if cfEmptyDirs in option.flags then begin
-        if SyncRec.state <> srsDoNothing then
-          s := s + #9#9#9 + SYNC_REC_STATE_SYMBOL[SyncRec.action];
+        if rec.state <> srsDoNothing then
+          s := s + #9#9#9 + SYNC_REC_STATE_SYMBOL[rec.action];
       end;
     end
     else
     begin
-      if Assigned(SyncRec.leftFile) then
-      begin
+      if rec.hasLeftFile then begin
         s := filteredList.path(R) + #9 +
-             IntToStrTS(SyncRec.leftFile.Size) + #9 +
-             FormatDateTime(gDateTimeFormatSync, SyncRec.leftFile.ModificationTime);
-      end
-      else
-      begin
+             IntToStrTS(rec.leftFile.Size) + #9 +
+             FormatDateTime(gDateTimeFormatSync, rec.leftFile.ModificationTime);
+      end else begin
         s := #9#9;
       end;
-      s := s + #9 + SYNC_REC_STATE_SYMBOL[SyncRec.action] + #9;
-      if Assigned(SyncRec.rightFile) then
-      begin
+      s := s + #9 + SYNC_REC_STATE_SYMBOL[rec.action] + #9;
+      if rec.hasRightFile then begin
         s := s +
-             FormatDateTime(gDateTimeFormatSync, SyncRec.rightFile.ModificationTime) + #9 +
-             IntToStrTS(SyncRec.rightFile.Size) + #9 +
+             FormatDateTime(gDateTimeFormatSync, rec.rightFile.ModificationTime) + #9 +
+             IntToStrTS(rec.rightFile.Size) + #9 +
              filteredList.path(R);
       end;
     end;
@@ -534,19 +577,9 @@ begin
   params.targetFS:= targetFS;
   params.files:= files;
   params.targetPath:= targetPath;
-  Result:= TSyncDirsUtil.consultAndConfirmCopyOperation(params);
-  if not Result or not Assigned(params.resultFS) then
-  begin
-    Result:= False;
+  Result:= TSyncDirsUtil.consultAndConfirmCopyOperation(params) and Assigned(params.resultFS);
+  if NOT Result then
     Exit;
-  end;
-
-  if not TSyncDirsUtil.createDirectory(targetFS,
-       ExcludeBackPathDelimiter(targetPath), operationHandle) then
-  begin
-    Result:= False;
-    Exit;
-  end;
 
   // Determine fsOperation type
   fsOperation:= nil;
@@ -579,6 +612,7 @@ begin
   Result:= Assigned(fsOperation);
   if NOT Result then
     Exit;
+  // a skipped file must stop the synchronization before later deletions
   fsOperation.AbortOnSkip:= True;
 
   try
@@ -623,6 +657,66 @@ begin
   end;
 end;
 
+class function TSyncDirsUtil.forceDirectories(
+  const childRec: TSyncRec;
+  const fullTree: TTwoLevelTree;
+  const side: TDoubleSide;
+  const fs: IFileSource;
+  const baseDir: String ): Boolean;
+
+  function doCreate( const currentRec: TSyncRec ): Boolean;
+  var
+    parentDirRec: TSyncRec;
+    f: TFile;
+    fullPath: String;
+  begin
+    Result:= True;
+    if currentRec = nil then
+      Exit;
+    if currentRec.relPath = EmptyStr then
+      Exit;
+    f:= currentRec.filesOnSide[side];
+    if Assigned(f) then
+      Exit;
+
+    parentDirRec:= fullTree.findParentDirRec( currentRec );
+    Result:= doCreate( parentDirRec );
+    if NOT Result then
+      Exit;
+
+    fullPath:= ExcludeBackPathDelimiter( baseDir + currentRec.relPath );
+    Result:= uFileSourceUtil.CreateDirectory( fs, fullPath );
+    if NOT Result then
+      Exit;
+    f:= fs.CreateFileObject( EmptyStr );
+    f.FullPath:= fullPath;
+    currentRec.filesOnSide[side]:= f;
+  end;
+
+var
+  rec: TSyncRec;
+begin
+  Result:= True;
+  rec:= childRec;
+  if rec.isFile then
+    rec:= fullTree.findParentDirRec( rec );
+  Result:= doCreate( rec );
+end;
+
+class function TSyncDirsUtil.copyProperties(
+  const targetFS: IFileSource;
+  const sourceFile: TFile;
+  const targetFile: TFile;
+  const attrs: TCopyAttributesOptions ): Boolean;
+var
+  ret: TCopyAttributesOptions;
+begin
+  ret:= FileCopyAttrUAC( sourceFile.FullPath, targetFile.FullPath, attrs );
+  Result:= ret = [];
+  targetFile.ClearProperties;
+  targetFS.RetrieveProperties( targetFile, fpAll, [] );
+end;
+
 { TSyncDirsSortService }
 
 procedure TSyncDirsSortService.sortTree( const tree: TTwoLevelTree );
@@ -639,62 +733,62 @@ procedure TSyncDirsSortService.sortDirItem( const dirItem: TTwoLevelTreeDirItem 
 
   function CompareFn(sl: TStringList; i, j: Integer): Integer;
   var
-    r1, r2: TFileSyncRec;
+    r1, r2: TSyncRec;
   begin
     if _sortIndex in [1..5] then
     begin
-      r1:= dirItem.fileSyncRec(i);
-      r2:= dirItem.fileSyncRec(j);
+      r1:= dirItem.getSyncRec(i);
+      r2:= dirItem.getSyncRec(j);
     end;
     case _sortIndex of
     0:
-      Result := mbCompareStr(sl[i], sl[j]);
+      Result := CompareStringsWithGlobalSetting(sl[i], sl[j]);
     1:
-      if (Assigned(r1.leftFile) < Assigned(r2.leftFile))
-      or Assigned(r2.leftFile) and (r1.leftFile.Size < r2.leftFile.Size) then
+      if (r1.hasLeftFile < r2.hasLeftFile)
+      or r2.hasLeftFile and (r1.leftFile.Size < r2.leftFile.Size) then
         Result := -1
       else
-      if (Assigned(r1.leftFile) > Assigned(r2.leftFile))
-      or Assigned(r1.leftFile) and (r1.leftFile.Size > r2.leftFile.Size) then
+      if (r1.hasLeftFile > r2.hasLeftFile)
+      or r1.hasLeftFile and (r1.leftFile.Size > r2.leftFile.Size) then
         Result := 1
       else
         Result := 0;
     2:
-      if (Assigned(r1.leftFile) < Assigned(r2.leftFile))
-      or Assigned(r2.leftFile)
+      if (r1.hasLeftFile < r2.hasLeftFile)
+      or r2.hasLeftFile
       and (r1.leftFile.ModificationTime < r2.leftFile.ModificationTime) then
         Result := -1
       else
-      if (Assigned(r1.leftFile) > Assigned(r2.leftFile))
-      or Assigned(r1.leftFile)
+      if (r1.hasLeftFile > r2.hasLeftFile)
+      or r1.hasLeftFile
       and (r1.leftFile.ModificationTime > r2.leftFile.ModificationTime) then
         Result := 1
       else
         Result := 0;
     4:
-      if (Assigned(r1.rightFile) < Assigned(r2.rightFile))
-      or Assigned(r2.rightFile)
+      if (r1.hasRightFile < r2.hasRightFile)
+      or r2.hasRightFile
       and (r1.rightFile.ModificationTime < r2.rightFile.ModificationTime) then
         Result := -1
       else
-      if (Assigned(r1.rightFile) > Assigned(r2.rightFile))
-      or Assigned(r1.rightFile)
+      if (r1.hasRightFile > r2.hasRightFile)
+      or r1.hasRightFile
       and (r1.rightFile.ModificationTime > r2.rightFile.ModificationTime) then
         Result := 1
       else
         Result := 0;
     5:
-      if (Assigned(r1.rightFile) < Assigned(r2.rightFile))
-      or Assigned(r2.rightFile) and (r1.rightFile.Size < r2.rightFile.Size) then
+      if (r1.hasRightFile < r2.hasRightFile)
+      or r2.hasRightFile and (r1.rightFile.Size < r2.rightFile.Size) then
         Result := -1
       else
-      if (Assigned(r1.rightFile) > Assigned(r2.rightFile))
-      or Assigned(r1.rightFile) and (r1.rightFile.Size > r2.rightFile.Size) then
+      if (r1.hasRightFile > r2.hasRightFile)
+      or r1.hasRightFile and (r1.rightFile.Size > r2.rightFile.Size) then
         Result := 1
       else
         Result := 0;
     6:
-      Result := mbCompareStr(sl[i], sl[j]);
+      Result := CompareStringsWithGlobalSetting(sl[i], sl[j]);
     end;
     if _sortDesc then
       Result := -Result;
@@ -741,297 +835,403 @@ begin
   QuickSort( 0, dirItem.fileCount-1, dirItem.files );
 end;
 
-{ TSyncDirsDeleteService }
+{ TSyncDirsCommonService }
 
-constructor TSyncDirsDeleteService.Create(
+constructor TSyncDirsCommonService.Create(
+  const callback: ISyncDirsCommonCallback;
   const fileProcessor: ISyncDirsFileProcessorWithUI;
-  const filteredList: TFlatDirFileList );
+  const filteredList: TFlatDirFileList;
+  const fileSources: TDoubleFileSources );
 begin
+  _callback:= callback;
   _fileProcessor:= fileProcessor;
   _filteredList:= filteredList;
+  _fileSources:= fileSources;
 end;
 
-procedure TSyncDirsDeleteService.delete(
+function TSyncDirsCommonService.delete(
   const indexes: TIntegerList;
   const deleteLeft: Boolean;
-  const deleteRight: Boolean );
-var
-  leftFiles: TFiles = nil;
-  rightFiles: TFiles = nil;
-  leftDirs: TFiles = nil;
-  rightDirs: TFiles = nil;
-  i: Integer;
+  const deleteRight: Boolean ): Boolean;
 
-  function deleteDirs(const fs: IFileSource; const dirs: TFiles): Boolean;
+  function collect( const side: TDoubleSide; const dirs: Boolean ): TFiles;
   var
-    f: TFile;
-    j: Integer;
+    i: Integer;
+    rec: TSyncRec;
   begin
-    Result:= True;
-    for j:= dirs.Count-1 downto 0 do
-    begin
-      f:= dirs[j];
-      if not TSyncDirsUtil.deleteEmptyDirectory(fs, f.FullPath) then
-        Exit(False);
+    Result:= TFiles.Create(EmptyStr);
+    for i in indexes do begin
+      rec:= _filteredList.getSyncRec( i );
+      if (rec.isDir <> dirs) or NOT rec.hasFileOnSide(side) then
+        continue;
+      if rec.isDir and NOT (cfEmptyDirs in rec.option.flags) then
+        continue;
+      Result.Add( rec.filesOnSide[side].Clone );
     end;
   end;
-begin
-  try
-    if deleteLeft then
-    begin
-      leftFiles:= TFiles.Create(EmptyStr);
-      leftDirs:= TFiles.Create(EmptyStr);
-    end;
-    if deleteRight then
-    begin
-      rightFiles:= TFiles.Create(EmptyStr);
-      rightDirs:= TFiles.Create(EmptyStr);
-    end;
 
-    for i:= 0 to indexes.Count-1 do
-    begin
-      if _filteredList.fileSyncRec(indexes[i]).isDir then
-      begin
-        if Assigned(leftDirs) and Assigned(_filteredList.fileSyncRec(indexes[i]).leftFile) then
-          leftDirs.Add(_filteredList.fileSyncRec(indexes[i]).leftFile.Clone);
-        if Assigned(rightDirs) and Assigned(_filteredList.fileSyncRec(indexes[i]).rightFile) then
-          rightDirs.Add(_filteredList.fileSyncRec(indexes[i]).rightFile.Clone);
-      end
-      else
-      begin
-        if Assigned(leftFiles) and Assigned(_filteredList.fileSyncRec(indexes[i]).leftFile) then
-          leftFiles.Add(_filteredList.fileSyncRec(indexes[i]).leftFile.Clone);
-        if Assigned(rightFiles) and Assigned(_filteredList.fileSyncRec(indexes[i]).rightFile) then
-          rightFiles.Add(_filteredList.fileSyncRec(indexes[i]).rightFile.Clone);
+  // the model is not changed here: the caller compares again afterwards
+  function deleteSide( const side: TDoubleSide ): Boolean;
+  var
+    files: TFiles;
+    dirs: TFiles;
+    i: Integer;
+    removed: Boolean;
+  begin
+    files:= collect( side, False );
+    dirs:= collect( side, True );
+    try
+      Result:= True;
+      if files.Count > 0 then
+        Result:= _fileProcessor.fileProcessorWithUIDeleteFiles( _fileSources[side], files );
+      // directories after the files, deepest first, only while still empty
+      i:= dirs.Count - 1;
+      while Result and (i >= 0) do begin
+        Result:= TSyncDirsUtil.deleteEmptyDirectory( _fileSources[side], dirs[i].FullPath, removed );
+        Dec( i );
       end;
+    finally
+      files.Free;
+      dirs.Free;
     end;
+  end;
 
-    if deleteLeft and (leftFiles.Count > 0) and
-       not _fileProcessor.fileProcessorWithUIDeleteFiles(_leftFS, leftFiles) then
+begin
+  Result:= True;
+  if deleteLeft then
+    Result:= deleteSide( dsLeft );
+  if Result AND deleteRight then
+    Result:= deleteSide( dsRight );
+end;
+
+function TSyncDirsCommonService.deleteAllEmptyDirs(const side: TDoubleSide): Boolean;
+var
+  fullTree: TTwoLevelTree;
+  dirSyncRec: TSyncDirRec;
+  dirIndex: Integer;
+
+  function doRemoveDir: Boolean;
+  var
+    f: TFile;
+    removed: Boolean;
+  begin
+    Result:= True;
+    f:= dirSyncRec.filesOnSide[side];           // refers to file
+    if NOT Assigned(f) then
       Exit;
-    if deleteRight and (rightFiles.Count > 0) and
-       not _fileProcessor.fileProcessorWithUIDeleteFiles(_rightFS, rightFiles) then
+
+    Result:= TSyncDirsUtil.deleteEmptyDirectory( _fileSources[side], f.FullPath, removed );
+    if NOT (Result AND removed) then
       Exit;
-    if deleteLeft and not deleteDirs(_leftFS, leftDirs) then
-      Exit;
-    if deleteRight then
-      deleteDirs(_rightFS, rightDirs);
-  finally
-    leftFiles.Free;
-    rightFiles.Free;
-    leftDirs.Free;
-    rightDirs.Free;
+
+    fullTree.removeFile( dirSyncRec, side );    // owns file
+    if NOT dirSyncRec.hasFileOnAnySide then
+      dirSyncRec.state:= srsDeleted;
+    f.Free;                                     // free file
+  end;
+
+begin
+  Result:= True;
+  fullTree:= _filteredList.fullTree;
+  for dirIndex:= fullTree.Count-1 downto 0 do begin
+    dirSyncRec:= fullTree.dirItem(dirIndex).dirSyncRec;
+    if dirSyncRec.state = srsDeleted then
+      continue;
+    if dirSyncRec.relPath = EmptyStr then
+      continue;
+    if dirSyncRec.isEmpty(side) then begin
+      Result:= doRemoveDir;
+      if NOT Result then
+        break;
+    end;
+  end;
+end;
+
+procedure TSyncDirsCommonService.copyProperties(
+  const indexes: TIntegerList;
+  const targetSide: TDoubleSide;
+  const attrs: TCopyAttributesOptions );
+var
+  i: Integer;
+  rec: TSyncRec;
+  sourceSide: TDoubleSide;
+  ret: Boolean;
+begin
+  sourceSide:= otherSide( targetSide );
+  for i in indexes do begin
+    rec:= _filteredList.getSyncRec( i );
+    if NOT rec.hasFilesOnBothSides then
+      continue;
+    ret:= _fileProcessor.fileProcessorWithUICopyProperties(
+      _fileSources[targetSide],
+      rec.filesOnSide[sourceSide],
+      rec.filesOnSide[targetSide],
+      attrs );
+    if NOT ret then
+      break;
+    if NOT _callback.commonCheckRunning(True) then
+      break;
   end;
 end;
 
 { TSyncDirsTreeBuilder }
 
+procedure TSyncDirsTreeBuilder.fillSelectedList( const fileSources: TDoubleFileSources; const selectedFiles: TDoubleFiles );
+var
+  side: TDoubleSide;
+  i: Integer;
+  filename: String;
+begin
+  for side:= dsLeft to dsRight do begin
+    for i:= 0 to selectedFiles[side].Count-1 do begin
+      filename:= GetSuitableFileName( fileSources[side], selectedFiles[side][i] );
+      _selectedList.Add( filename );
+    end;
+  end;
+end;
+
+function TSyncDirsTreeBuilder.isSelectedFile( const fs: IFileSource; const f: TFile ): Boolean;
+var
+  filename: String;
+begin
+  filename:= GetSuitableFileName( fs, f );
+  Result:= _selectedList.IndexOf(filename) >= 0;
+end;
+
 constructor TSyncDirsTreeBuilder.Create(
   const callback: ISyncDirsTreeBuilderCallback;
   const sortService: TSyncDirsSortService;
-  const compareOption: TSyncDirsCompareOption );
+  const compareOption: TSyncDirsCompareOption;
+  const fileSources: TDoubleFileSources;
+  const basePaths: TDoublePaths );
 begin
   _callback:= callback;
   _sortedService:= sortService;
   _compareOption:= compareOption;
-  _leftFirst:= True;
-  _rightFirst:= True;
+  _fileSources:= fileSources;
+  _basePaths:= basePaths;
+
+  _selectedList:= TStringListEx.Create;
+  _selectedList.Sorted := True;
+  _selectedList.Duplicates := dupIgnore;
+  _selectedList.CaseSensitive := FileNameCaseSensitive;
 end;
 
-function TSyncDirsTreeBuilder.build(const FFullTree: TTwoLevelTree): Boolean;
-  procedure ScanDir(
-    dir: string;
+destructor TSyncDirsTreeBuilder.Destroy;
+begin
+  _selectedList.Free;
+end;
+
+function TSyncDirsTreeBuilder.build( const FFullTree: TTwoLevelTree; const selectedFiles: TDoubleFiles ): Boolean;
+  procedure processOneSide(
+    const dirItem: TTwoLevelTreeDirItem;
+    const parentDirIndex: Integer;
+    const dirs: TStringList;
+    const side: TDoubleSide);
+  var
+    dir: String;
+    files: TFiles;
+    fileIndex: Integer;
+    f: TFile;
+    rec: TSyncRec;
+    recIndex: Integer;
+    filename: String;
+    dirFullPath: String;
+    dirSyncRec: TSyncDirRec;
+    currentFileSource: IFileSource;
+
+    function isCompared: Boolean;
+    begin
+      Result:= _callback.treeBuilderMaskFilt(f);
+      if Result and (cfOnlySelected in _compareOption.flags) and (dir=EmptyStr) then
+        Result:= isSelectedFile(currentFileSource, f);
+    end;
+
+  begin
+    dirSyncRec := dirItem.dirSyncRec;
+    dir:= dirSyncRec.relPath;
+    currentFileSource := _fileSources[side];
+
+    dirFullPath := _basePaths[side] + dir;
+    if NOT TSyncDirsUtil.listDirectory(currentFileSource, dirFullPath, files) then
+      raise Exception.Create('Directory listing returned no result: ' + dirFullPath);
+    try
+      for fileIndex := 0 to files.Count - 1 do
+      begin
+        f := files.Items[fileIndex];
+        if f.Name = EmptyStr then
+          f.Name := currentFileSource.GetDisplayFileName(f);
+        if (f.Name = '.') or (f.Name = '..') then
+          continue;
+        if (f.Name = EmptyStr) or (Pos('/', f.Name) > 0) or (Pos('\', f.Name) > 0) then
+          raise Exception.Create('Unsafe file-source entry name: ' + f.Name);
+        filename := NormalizeFileName(f.Name);
+        // count every physical child: masks and selection only limit what is
+        // compared; directory links are not followed
+        if f.IsDirectory and NOT f.IsLink then begin
+          dirSyncRec.incDirCount(side, 1);
+          if isCompared then
+            dirs.AddObject(filename, f.Clone);
+        end else begin
+          dirSyncRec.incFileCount(side, 1);
+          if NOT isCompared then
+            continue;
+          recIndex := dirItem.indexOfFile(filename);
+          if recIndex < 0 then begin
+            if dirs.IndexOf(filename) >= 0 then
+              raise Exception.Create('File/directory name collision: ' + filename);
+            rec := TSyncFileRec.Create(_compareOption, dir, parentDirIndex);
+            dirItem.addFile(filename, rec);
+          end else
+            rec := dirItem.getSyncRec(recIndex);
+          if rec.hasFileOnSide(side) then
+            raise Exception.Create('Duplicate entry: ' + filename);
+          rec.filesOnSide[side]:= f.Clone;
+          rec.updateState;
+        end;
+      end;
+    finally
+      files.Free;
+    end;
+  end;
+
+  procedure setDirSyncRecFile(
+    const dirSyncRec: TSyncDirRec;
     const leftParentDirs: TStringList;
     const rightParentDirs: TStringList);
-
-    procedure ProcessOneSide(dirItem: TTwoLevelTreeDirItem; dirs: TStringList; var ASide: Boolean; sideLeft: Boolean);
-    var
-      fs: TFiles;
-      i, j: Integer;
-      f: TFile;
-      r: TFileSyncRec;
-      fn: String;
-      dirFullPath: String;
-      dirSyncRec: TDirSyncRec;
-      currentFileSource: IFileSource;
-    begin
-      dirSyncRec := dirItem.dirSyncRec;
-      if sideLeft then begin
-        currentFileSource := _fileSourceL;
-        dirFullPath := _baseDirL + dir;
-        if (dir <> '') and not Assigned(dirSyncRec.leftFile) then
-          Exit;
-      end else begin
-        currentFileSource := _fileSourceR;
-        dirFullPath := _baseDirR + dir;
-        if (dir <> '') and not Assigned(dirSyncRec.rightFile) then
-          Exit;
-      end;
-      if not TSyncDirsUtil.listDirectory(currentFileSource, dirFullPath, fs) then
-        raise Exception.Create('Directory listing returned no result: ' + dirFullPath);
-      try
-        for i := 0 to fs.Count - 1 do
-        begin
-          f := fs.Items[i];
-          if f.Name = EmptyStr then
-            f.Name := currentFileSource.GetDisplayFileName(f);
-          fn := NormalizeFileName(f.Name);
-          if (f.Name = '.') or (f.Name = '..') then
-            continue;
-          if (f.Name = EmptyStr) or (Pos('/', f.Name) > 0) or
-             (Pos('\', f.Name) > 0) then
-            raise Exception.Create('Unsafe file-source entry name: ' + f.Name);
-          if f.IsDirectory and not f.IsLink then begin
-            dirSyncRec.incDirCount(sideLeft);
-            if _callback.treeBuilderMaskFilt(f) and
-               (not ((cfOnlySelected in _compareOption.flags) and ASide) or
-                _callback.treeBuilderSelectedFilt(f.Name)) then
-            begin
-              dirs.AddObject(fn, f.Clone);
-            end;
-          end else begin
-            dirSyncRec.incFileCount(sideLeft);
-            if not _callback.treeBuilderMaskFilt(f) or
-               ((cfOnlySelected in _compareOption.flags) and ASide and
-                not _callback.treeBuilderSelectedFilt(f.Name)) then
-              continue;
-            j := dirItem.indexOfFile(fn);
-            if j < 0 then begin
-              if dirs.IndexOf(fn) >= 0 then
-                raise Exception.Create('File/directory name collision: ' + fn);
-              r := TFileSyncRec.Create(_compareOption, dir);
-              dirItem.addFile(fn, r);
-            end else
-              r := dirItem.fileSyncRec(j);
-            if sideLeft then
-            begin
-              if Assigned(r.leftFile) then
-                raise Exception.Create('Duplicate left entry: ' + fn);
-              r.leftFile := f.Clone;
-            end else begin
-              if Assigned(r.rightFile) then
-                raise Exception.Create('Duplicate right entry: ' + fn);
-              r.rightFile := f.Clone;
-            end;
-            r.updateState;
-          end;
-        end;
-      finally
-        fs.Free;
-      end;
-      ASide:= False;
+  var
+    i: Integer;
+    currentDirPart: String;
+  begin
+    currentDirPart:= GetLastDir(dirSyncRec.relPath);
+    i:= leftParentDirs.IndexOf(currentDirPart);
+    if i >= 0 then begin
+      dirSyncRec.leftFile:= TFile(leftParentDirs.Objects[i]);     // owns file
+      leftParentDirs.Objects[i]:= nil;
     end;
+    i:= rightParentDirs.IndexOf(currentDirPart);
+    if i >= 0 then begin
+      dirSyncRec.rightFile:= TFile(rightParentDirs.Objects[i]);   // owns file
+      rightParentDirs.Objects[i]:= nil;
+    end;
+  end;
 
-    procedure setDirSyncRecFile(dirSyncRec: TDirSyncRec);
+  procedure scanDir(
+    dir: string;
+    const parentDirIndex: Integer;
+    const leftParentDirs: TStringList;
+    const rightParentDirs: TStringList);
+  var
+    dirItem: TTwoLevelTreeDirItem;
+    dirSyncRec: TSyncDirRec;
+    currentDirIndex: Integer;
+    leftDirs: TStringListEx;
+    rightDirs: TStringListEx;
+
+    procedure checkNameCollision(const dirs: TStringList);
     var
       i: Integer;
-      currentDirPart: String;
     begin
-      currentDirPart:= GetLastDir(dir);
-      i:= leftParentDirs.IndexOf(currentDirPart);
-      if i >= 0 then begin
-        dirSyncRec.leftFile:= TFile(leftParentDirs.Objects[i]);    // owns file
-        leftParentDirs.Objects[i]:= nil;
+      for i:= 0 to dirs.Count - 1 do
+        if dirItem.indexOfFile(dirs[i]) >= 0 then
+          raise Exception.Create('File/directory name collision: ' + dirs[i]);
+    end;
+
+    procedure addFiles;
+    var
+      i: Integer;
+      rightIndex: Integer;
+      totalCount: Integer;
+      dirPart: String;
+    begin
+      totalCount:= leftDirs.Count + rightDirs.Count;
+      for i:= 0 to leftDirs.Count - 1 do begin
+        if dir = '' then
+          _callback.onTreeBuilderUpdateProgress( i * 100 div totalCount );
+        dirPart:= leftDirs[i];
+        scanDir(dir + dirPart, currentDirIndex, leftDirs, rightDirs);
+        if NOT _callback.commonCheckRunning then
+          Exit;
+        rightIndex:= rightDirs.IndexOf(dirPart);
+        if rightIndex >= 0 then begin
+          rightDirs.Delete(rightIndex);
+          Dec(totalCount);
+        end
       end;
-      i:= rightParentDirs.IndexOf(currentDirPart);
-      if i >= 0 then begin
-        dirSyncRec.rightFile:= TFile(rightParentDirs.Objects[i]);   // owns file
-        rightParentDirs.Objects[i]:= nil;
+
+      for i:= 0 to rightDirs.Count-1 do begin
+        if dir = '' then
+          _callback.onTreeBuilderUpdateProgress( (leftDirs.Count + i) * 100 div totalCount );
+        dirPart:= rightDirs[i];
+        scanDir(dir + dirPart, currentDirIndex, leftDirs, rightDirs);
+        if NOT _callback.commonCheckRunning then
+          Exit;
       end;
     end;
 
-  var
-    i, j, tot: Integer;
-    dirItem: TTwoLevelTreeDirItem;
-    dirsLeft, dirsRight: TStringListEx;
-    d: string;
-    dirSyncRec: TDirSyncRec;
   begin
-    i := FFullTree.indexOfDir(dir);
-    if i < 0 then begin
-      dirSyncRec := TDirSyncRec.Create(_compareOption, dir);
-      dirItem := TTwoLevelTreeDirItem.Create(dirSyncRec);
-      FFullTree.addDir(dir, dirItem);
+    currentDirIndex:= FFullTree.indexOfDir(dir);
+    if currentDirIndex < 0 then begin
+      dirSyncRec:= TSyncDirRec.Create(_compareOption, dir, parentDirIndex);
+      dirItem:= TTwoLevelTreeDirItem.Create(dirSyncRec);
+      currentDirIndex:= FFullTree.addDir(dir, dirItem);
     end else begin
-      dirItem := FFullTree.dirItem(i);
-      dirSyncRec := dirItem.dirSyncRec;
+      dirItem:= FFullTree.dirItem(currentDirIndex);
+      dirSyncRec:= dirItem.dirSyncRec;
     end;
 
     if dir <> '' then begin
-      setDirSyncRecFile(dirSyncRec);
-      dir := AppendPathDelim(dir);
+      setDirSyncRecFile(dirSyncRec, leftParentDirs, rightParentDirs);
+      dir:= AppendPathDelim(dir);
     end;
 
-    dirsLeft := TStringListEx.Create;
-    dirsLeft.OwnsObjects:= True;
-    dirsLeft.CaseSensitive := FileNameCaseSensitive;
-    dirsLeft.Sorted := True;
-    dirsRight := TStringListEx.Create;
-    dirsRight.OwnsObjects:= True;
-    dirsRight.CaseSensitive := FileNameCaseSensitive;
-    dirsRight.Sorted := True;
+    leftDirs:= TStringListEx.Create;
+    leftDirs.OwnsObjects:= True;
+    leftDirs.CaseSensitive:= FileNameCaseSensitive;
+    leftDirs.Sorted:= True;
+    rightDirs:= TStringListEx.Create;
+    rightDirs.OwnsObjects:= True;
+    rightDirs.CaseSensitive:= FileNameCaseSensitive;
+    rightDirs.Sorted:= True;
     try
-      if NOT _callback.treeBuilderCheckRunning(True) then
+      if NOT _callback.commonCheckRunning(True) then
         Exit;
-      ProcessOneSide(dirItem, dirsLeft, _leftFirst, True);
-      ProcessOneSide(dirItem, dirsRight, _rightFirst, False);
-      for i:= 0 to dirsLeft.Count-1 do
-        if dirItem.indexOfFile(dirsLeft[i]) >= 0 then
-          raise Exception.Create('File/directory name collision: ' + dirsLeft[i]);
-      for i:= 0 to dirsRight.Count-1 do
-        if dirItem.indexOfFile(dirsRight[i]) >= 0 then
-          raise Exception.Create('File/directory name collision: ' + dirsRight[i]);
+      if (dir='') or dirSyncRec.hasLeftFile then
+        processOneSide(dirItem, currentDirIndex, leftDirs, dsLeft);
+      if (dir='') or dirSyncRec.hasRightFile then
+        processOneSide(dirItem, currentDirIndex, rightDirs, dsRight);
+      checkNameCollision(leftDirs);
+      checkNameCollision(rightDirs);
       dirSyncRec.updateState;
       _sortedService.sortDirItem(dirItem);
-      if not (cfSubdirs in _compareOption.flags) then Exit;
-      tot := dirsLeft.Count + dirsRight.Count;
-      for i := 0 to dirsLeft.Count - 1 do
-      begin
-        if dir = '' then
-          _callback.onTreeBuilderUpdateProgress( i * 100 div tot );
-        d := dirsLeft[i];
-        ScanDir(dir + d, dirsLeft, dirsRight);
-        if  NOT _callback.treeBuilderCheckRunning(False) then
-          Exit;
-        j := dirsRight.IndexOf(d);
-        if j >= 0 then
-        begin
-          dirsRight.Delete(j);
-          Dec(tot);
-        end
-      end;
-      for i := 0 to dirsRight.Count - 1 do
-      begin
-        if dir = '' then
-          _callback.onTreeBuilderUpdateProgress( (dirsLeft.Count + i) * 100 div tot );
-        d := dirsRight[i];
-        ScanDir(dir + d, dirsLeft, dirsRight);
-        if  NOT _callback.treeBuilderCheckRunning(False) then
-          Exit;
-      end;
+      if not (cfSubdirs in _compareOption.flags) then
+        Exit;
+      addFiles;
     finally
-      dirsLeft.Free;
-      dirsRight.Free;
+      leftDirs.Free;
+      rightDirs.Free;
     end;
   end;
 
 begin
+  // publish nothing unless the whole comparison completed successfully
   Result:= False;
   FFullTree.Clear;
   _lastError:= EmptyStr;
   try
-    if _fileSourceL.Equals(_fileSourceR) and
-       SameText(_fileSourceL.GetCurrentAddress, _fileSourceR.GetCurrentAddress) and
-       ((IncludeTrailingPathDelimiter(_baseDirL) = IncludeTrailingPathDelimiter(_baseDirR)) or
-        PathIsInPath(_baseDirL, _baseDirR) or PathIsInPath(_baseDirR, _baseDirL)) then
+    if _fileSources[dsLeft].Equals(_fileSources[dsRight]) and
+       SameText(_fileSources[dsLeft].GetCurrentAddress, _fileSources[dsRight].GetCurrentAddress) and
+       (PathIsInPath(_basePaths[dsLeft], _basePaths[dsRight]) or
+        PathIsInPath(_basePaths[dsRight], _basePaths[dsLeft])) then
       raise Exception.Create('Comparison roots overlap');
-    if (_fileSourceL.FileSystemEntryExists(_baseDirL,
+    if (_fileSources[dsLeft].FileSystemEntryExists(_basePaths[dsLeft],
         [TFileSourceExistsOption.needDir]) = TFileSourceExistsResult.notExist) or
-       (_fileSourceR.FileSystemEntryExists(_baseDirR,
+       (_fileSources[dsRight].FileSystemEntryExists(_basePaths[dsRight],
         [TFileSourceExistsOption.needDir]) = TFileSourceExistsResult.notExist) then
       raise Exception.Create('A comparison root does not exist or is not a directory');
-    ScanDir('', nil, nil);
-    if not _callback.treeBuilderCheckRunning(False) then
+    self.fillSelectedList( _fileSources, selectedFiles );
+    scanDir('', -1, nil, nil);
+    if NOT _callback.commonCheckRunning then
       raise Exception.Create('Directory comparison cancelled');
     Result:= True;
   except
@@ -1046,34 +1246,38 @@ end;
 { TSyncDirsSynchronizer }
 
 constructor TSyncDirsSynchronizer.Create(
-  const callback: ISyncDirsSynchronizerCallback;
+  const callback: ISyncDirsCommonCallback;
   const fileProcessor: ISyncDirsFileProcessorWithUI;
-  const filteredList: TFlatDirFileList );
+  const filteredList: TFlatDirFileList;
+  const fileSources: TDoubleFileSources;
+  const basePaths: TDoublePaths );
 begin
   _callback:= callback;
   _fileProcessor:= fileProcessor;
   _filteredList:= filteredList;
+  _fileSources:= fileSources;
+  _basePaths:= basePaths;
 end;
 
 function TSyncDirsSynchronizer.count: TSyncDirsSyncCount;
 var
   i: Integer;
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 begin
   Result:= Default( TSyncDirsSyncCount );
   for i:= 0 to _filteredList.Count-1 do begin
-    rec := _filteredList.fileSyncRec( i );
+    rec := _filteredList.getSyncRec( i );
     case rec.action of
       srsCopyToLeft:
         begin
           Inc(Result.copyToLeftCount);
-          if not rec.isDir then
+          if rec.isFile then
             Inc(Result.copyToLeftSize, rec.rightFile.Size);
         end;
       srsCopyToRight:
         begin
           Inc(Result.copyToRightCount);
-          if not rec.isDir then
+          if rec.isFile then
             Inc(Result.copyToRightSize, rec.leftFile.Size);
         end;
       srsDeleteLeft:
@@ -1093,168 +1297,290 @@ begin
   end;
 end;
 
-procedure TSyncDirsSynchronizer.sync(const syncFlags: TSyncDirsSyncFlags);
+{
+  1. create directories (parents first) and copy files
+  2. delete files, only after every creation and copy succeeded
+  3. remove directories deepest first, only if they are still empty
+  any failure or cancellation stops all subsequent steps.
+}
+function TSyncDirsSynchronizer.sync(const syncFlags: TSyncDirsSyncFlags): Boolean;
 var
   index: Integer;
-  rec: TFileSyncRec;
+  rec: TSyncRec;
 
-  function createDir(const fs: IFileSource; const path: String): Boolean;
-  var
-    dirPath, parentPath, tempDir, tempPath: String;
-    files: TFiles;
+  function isRemoving( const r: TSyncRec; const side: TDoubleSide ): Boolean;
   begin
-    if path = EmptyStr then
-      dirPath:= fs.GetRootDir
+    if side = dsLeft then
+      Result:= (sfDeleteLeft in syncFlags) and (r.action in [srsDeleteLeft, srsDeleteBoth])
     else
-      dirPath:= path;
-    Result:= fs.CreateDirectory(dirPath);
-    if Result then
+      Result:= (sfDeleteRight in syncFlags) and (r.action in [srsDeleteRight, srsDeleteBoth]);
+    Result:= Result and r.hasFileOnSide(side);
+  end;
+
+  // update the model only after the deletion succeeded
+  procedure commitRemove( const recIndex: Integer; const side: TDoubleSide );
+  var
+    r: TSyncRec;
+    f: TFile;
+  begin
+    r:= _filteredList.getSyncRec( recIndex );
+    f:= r.filesOnSide[side];                      // refers to file
+    _filteredList.removeFile( recIndex, side );   // owns file
+    if NOT r.hasFileOnAnySide then
+      r.state:= srsDeleted;
+    f.Free;                                       // free file
+  end;
+
+  function prepareCopyDir: Boolean;
+  var
+    sourceSide: TDoubleSide;
+    targetSide: TDoubleSide;
+    sourceFS: IFileSource;
+    targetFS: IFileSource;
+    targetPath: String;
+    targetFile: TFile;
+  begin
+    if rec.action = srsCopyToRight then begin
+      sourceSide:= dsLeft;
+      targetSide:= dsRight;
+    end else begin
+      sourceSide:= dsRight;
+      targetSide:= dsLeft;
+    end;
+    Result:= True;
+    if rec.hasFileOnSide(targetSide) then
       Exit;
-    if fs.FileSystemEntryExists(dirPath, [TFileSourceExistsOption.needDir]) =
-       TFileSourceExistsResult.exists then
-      Exit(True);
-    if fs.IsPathAtRoot(dirPath) then
-      Exit(False);
-    parentPath:= ExcludeBackPathDelimiter(GetParentDir(dirPath));
-    if (parentPath <> EmptyStr) and (parentPath <> dirPath) and
-       not createDir(fs, parentPath) then
-      Exit(False);
-    if not (fsoCopyIn in fs.GetOperationsTypes) then
-      Exit(False);
-    tempDir:= GetTempName(GetTempFolderDeletableAtTheEnd, EmptyStr);
-    files:= nil;
-    try
-    tempPath:= IncludeTrailingPathDelimiter(tempDir) + GetLastDir(dirPath);
-      if not mbForceDirectory(tempPath) then
-        Exit(False);
-      files:= TFiles.Create(tempDir);
-      files.Add(TFileSystemFileSource.CreateFileFromFile(tempPath));
-      Result:= _fileProcessor.fileProcessorWithUICopyFiles(
-        TFileSystemFileSource.GetFileSource, fs, files, parentPath);
-    finally
-      files.Free;
-      DeleteDirectory(tempDir, False);
+    sourceFS:= _fileSources[sourceSide];
+    targetFS:= _fileSources[targetSide];
+    targetPath:= _basePaths[targetSide] + rec.relPath;
+    Result:= TSyncDirsUtil.forceDirectories( _filteredList.fullTree.findParentDirRec(rec),
+      _filteredList.fullTree, targetSide, targetFS, _basePaths[targetSide] );
+    if NOT Result then
+      Exit;
+    Result:= CreateDirectoryFromFile(
+      targetFS,
+      targetPath,
+      sourceFS,
+      rec.filesOnSide[sourceSide] );
+    if NOT Result then
+      Exit;
+    targetFile:= targetFS.CreateFileObject( EmptyStr );
+    targetFile.FullPath:= targetPath;
+    _filteredList.addFile( index, targetSide, targetFile );
+  end;
+
+  procedure prepareCopyFile( const copyToLeftFiles: TFiles; const copyToRightFiles: TFiles );
+    procedure action( const files: TFiles; const targetSide: TDoubleSide );
+    var
+      sourceSide: TDoubleSide;
+      sourceFile: TFile;
+      targetFile: TFile;
+      targetPath: String;
+    begin
+      sourceSide:= otherSide( targetSide );
+      sourceFile:= rec.filesOnSide[sourceSide].Clone;
+      files.Add( sourceFile );
+      targetPath:= _basePaths[targetSide] + rec.relPath;
+      targetFile:= _fileSources[targetSide].CreateFileObject( targetPath );
+      targetFile.Name:= sourceFile.Name;
+      _filteredList.addFile( index, targetSide, targetFile );
+    end;
+  begin
+    if Assigned(copyToRightFiles) then begin
+      action( copyToRightFiles, dsRight );
+    end else if Assigned(copyToLeftFiles) then begin
+      action( copyToLeftFiles, dsLeft );
     end;
   end;
 
-  function isEmptyLive(const fs: IFileSource; const path: String;
-    out success: Boolean): Boolean;
+  function processDir: Boolean;
   begin
-    Result:= TSyncDirsUtil.isLiveDirectoryEmpty(fs, path, success);
+    Result:= True;
+    case rec.action of
+      srsCopyToRight:
+        if sfCopyToRight in syncFlags then
+          Result:= prepareCopyDir;
+      srsCopyToLeft:
+        if sfCopyToLeft in syncFlags then
+          Result:= prepareCopyDir;
+    end;
+    Inc( index );
   end;
 
-  function deleteDir(const fs: IFileSource; const fileRec: TFile;
-    const path: String): Boolean;
-  begin
-    Result:= TSyncDirsUtil.deleteEmptyDirectory(fs, path);
-  end;
-
-  function copyFile(const toLeft: Boolean; const fileRec: TFileSyncRec): Boolean;
+  function doCopyFile(
+    var files: TFiles;
+    const dirSyncRec: TSyncDirRec;
+    const targetSide: TDoubleSide ): Boolean;
   var
+    sourceSide: TDoubleSide;
+    sourceFS: IFileSource;
+    targetFS: IFileSource;
+    targetFullPath: String;
+  begin
+    sourceSide:= otherSide( targetSide );
+    sourceFS:= _fileSources[sourceSide];
+    targetFS:= _fileSources[targetSide];
+    targetFullPath:= ExcludeBackPathDelimiter( _basePaths[targetSide] + dirSyncRec.relPath );
+
+    // 1. create the directory only if it does not exist
+    // 2. stop if it cannot be created, CreateDirectory() already falls back
+    //    to CopyIn for file sources without direct directory creation
+    // 3. update sync rec also
+    Result:= TSyncDirsUtil.forceDirectories( dirSyncRec, _filteredList.fullTree, targetSide, targetFS, _basePaths[targetSide] );
+    if NOT Result then
+      Exit;
+
+    Result:= _fileProcessor.fileProcessorWithUICopyFiles(
+       sourceFS,
+       targetFS,
+       files,
+       targetFullPath );
+  end;
+
+  function processFiles: Boolean;
+  var
+    copyToLeftFiles: TFiles;
+    copyToRightFiles: TFiles;
+    parentDirRec: TSyncDirRec;
+
+    function doProcessFiles: Boolean;
+    begin
+      Result:= False;
+
+      repeat
+        case rec.action of
+          srsCopyToRight:
+            if sfCopyToRight in syncFlags then
+              prepareCopyFile( nil, copyToRightFiles );
+          srsCopyToLeft:
+            if sfCopyToLeft in syncFlags then
+              prepareCopyFile( copyToLeftFiles, nil );
+        end;
+        index:= index + 1;
+        if index < _filteredList.Count then
+          rec:= _filteredList.getSyncRec(index);
+      until (index = _filteredList.Count) or rec.isDir;
+
+      if copyToLeftFiles.Count > 0 then begin
+        if NOT doCopyFile( copyToLeftFiles, parentDirRec, dsLeft ) then
+          Exit;
+      end;
+
+      if copyToRightFiles.Count > 0 then begin
+        if NOT doCopyFile( copyToRightFiles, parentDirRec, dsRight ) then
+          Exit;
+      end;
+
+      Result:= True;
+    end;
+  begin
+    parentDirRec:= _filteredList.fullTree.findParentDirRec( rec );
+
+    copyToLeftFiles:= TFiles.Create('');
+    copyToRightFiles:= TFiles.Create('');
+
+    try
+      Result:= doProcessFiles;
+    finally
+      copyToLeftFiles.Free;
+      copyToRightFiles.Free;
+    end;
+  end;
+
+  function removeFiles: Boolean;
+  var
+    firstIndex: Integer;
+    i: Integer;
+    side: TDoubleSide;
     files: TFiles;
   begin
-    files:= TFiles.Create(EmptyStr);
-    try
-      if toLeft then
-      begin
-        files.Add(fileRec.rightFile.Clone);
-        Result:= _fileProcessor.fileProcessorWithUICopyFiles(
-          _rightFS, _leftFS, files, _leftBasePath + fileRec.relPath);
-      end
-      else
-      begin
-        files.Add(fileRec.leftFile.Clone);
-        Result:= _fileProcessor.fileProcessorWithUICopyFiles(
-          _leftFS, _rightFS, files, _rightBasePath + fileRec.relPath);
+    Result:= True;
+    firstIndex:= index;
+    repeat
+      Inc( index );
+    until (index = _filteredList.Count) or _filteredList.getSyncRec(index).isDir;
+
+    for side:= dsLeft to dsRight do begin
+      files:= TFiles.Create('');
+      try
+        for i:= firstIndex to index-1 do
+          if isRemoving( _filteredList.getSyncRec(i), side ) then
+            files.Add( _filteredList.getSyncRec(i).filesOnSide[side].Clone );
+        if files.Count > 0 then
+          Result:= _fileProcessor.fileProcessorWithUIDeleteFiles( _fileSources[side], files );
+      finally
+        files.Free;
       end;
+      if NOT Result then
+        Exit;
+      for i:= firstIndex to index-1 do
+        if isRemoving( _filteredList.getSyncRec(i), side ) then
+          commitRemove( i, side );
+    end;
+  end;
+
+  function removeDir: Boolean;
+  var
+    side: TDoubleSide;
+    removed: Boolean;
+  begin
+    Result:= True;
+    for side:= dsLeft to dsRight do begin
+      if NOT isRemoving( rec, side ) then
+        continue;
+      Result:= TSyncDirsUtil.deleteEmptyDirectory( _fileSources[side], _basePaths[side] + rec.relPath, removed );
+      if NOT Result then
+        Exit;
+      if removed then
+        commitRemove( index, side );
+    end;
+  end;
+
+  function deleteAllEmptyDirs( const side: TDoubleSide ): Boolean;
+  var
+    commonService: TSyncDirsCommonService;
+  begin
+    commonService:= TSyncDirsCommonService.Create( _callback, _fileProcessor, _filteredList, _fileSources );
+    try
+      Result:= commonService.deleteAllEmptyDirs( side );
     finally
-      files.Free;
+      commonService.Free;
     end;
   end;
 
 begin
-  if not _callback.synchronizerCheckRunning then
-    Exit;
-  { Create target directories parent-first. }
-  for index:= 0 to _filteredList.Count-1 do
-  begin
-    rec:= _filteredList.fileSyncRec(index);
-    if not rec.isDir then
-      continue;
-    if not _callback.synchronizerCheckRunning then
-      Exit;
-    case rec.action of
-      srsCopyToLeft:
-        if (sfCopyToLeft in syncFlags) and
-           not createDir(_leftFS, _leftBasePath + rec.relPath) then Exit;
-      srsCopyToRight:
-        if (sfCopyToRight in syncFlags) and
-           not createDir(_rightFS, _rightBasePath + rec.relPath) then Exit;
-    end;
-  end;
-  { Copy every file before allowing any deletion. }
-  for index:= 0 to _filteredList.Count-1 do
-  begin
-    rec:= _filteredList.fileSyncRec(index);
+  Result:= _callback.commonCheckRunning;
+
+  index:= 0;
+  while Result and (index < _filteredList.Count) do begin
+    rec:= _filteredList.getSyncRec(index);
     if rec.isDir then
-      continue;
-    if not _callback.synchronizerCheckRunning then
-      Exit;
-    case rec.action of
-      srsCopyToLeft:
-        if (sfCopyToLeft in syncFlags) and not copyFile(True, rec) then Exit;
-      srsCopyToRight:
-        if (sfCopyToRight in syncFlags) and not copyFile(False, rec) then Exit;
-    end;
+      Result:= processDir
+    else
+      Result:= processFiles;
+    Result:= Result and _callback.commonCheckRunning;
   end;
-  { Delete files only after all copies succeeded. }
-  for index:= 0 to _filteredList.Count-1 do
-  begin
-    rec:= _filteredList.fileSyncRec(index);
+
+  index:= 0;
+  while Result and (index < _filteredList.Count) do begin
+    if _filteredList.getSyncRec(index).isDir then
+      Inc( index )
+    else
+      Result:= removeFiles and _callback.commonCheckRunning;
+  end;
+
+  index:= _filteredList.Count-1;
+  while Result and (index >= 0) do begin
+    rec:= _filteredList.getSyncRec(index);
     if rec.isDir then
-      continue;
-    if not _callback.synchronizerCheckRunning then
-      Exit;
-    case rec.action of
-      srsDeleteLeft:
-        if (sfDeleteLeft in syncFlags) and
-           not _fileProcessor.fileProcessorWithUIDeleteFile(_leftFS, rec.leftFile) then Exit;
-      srsDeleteRight:
-        if (sfDeleteRight in syncFlags) and
-           not _fileProcessor.fileProcessorWithUIDeleteFile(_rightFS, rec.rightFile) then Exit;
-      srsDeleteBoth:
-        begin
-          if (sfDeleteLeft in syncFlags) and
-             not _fileProcessor.fileProcessorWithUIDeleteFile(_leftFS, rec.leftFile) then Exit;
-          if (sfDeleteRight in syncFlags) and
-             not _fileProcessor.fileProcessorWithUIDeleteFile(_rightFS, rec.rightFile) then Exit;
-        end;
-    end;
+      Result:= removeDir and _callback.commonCheckRunning;
+    Dec( index );
   end;
-  { Delete directories child-first, and only when a fresh listing is empty. }
-  for index:= _filteredList.Count-1 downto 0 do
-  begin
-    rec:= _filteredList.fileSyncRec(index);
-    if not rec.isDir then
-      continue;
-    if not _callback.synchronizerCheckRunning then
-      Exit;
-    case rec.action of
-      srsDeleteLeft:
-        if (sfDeleteLeft in syncFlags) and
-           not deleteDir(_leftFS, rec.leftFile, _leftBasePath + rec.relPath) then Exit;
-      srsDeleteRight:
-        if (sfDeleteRight in syncFlags) and
-           not deleteDir(_rightFS, rec.rightFile, _rightBasePath + rec.relPath) then Exit;
-      srsDeleteBoth:
-        begin
-          if (sfDeleteLeft in syncFlags) and
-             not deleteDir(_leftFS, rec.leftFile, _leftBasePath + rec.relPath) then Exit;
-          if (sfDeleteRight in syncFlags) and
-             not deleteDir(_rightFS, rec.rightFile, _rightBasePath + rec.relPath) then Exit;
-        end;
-    end;
-  end;
+
+  if Result AND (sfDeleteLeftAllEmptyDirs in syncFlags) then
+    Result:= deleteAllEmptyDirs( dsLeft );
+  if Result AND (sfDeleteRightAllEmptyDirs in syncFlags) then
+    Result:= deleteAllEmptyDirs( dsRight );
 end;
 
 { TSyncDirsCheckContentThread }
@@ -1265,6 +1591,9 @@ const
 var
   Buffer1, Buffer2: PByte;
   Statistics: TFileSourceCopyOperationStatistics;
+  totalInc: Integer;
+  equalInc: Integer;
+  notEqualInc: Integer;
 
   function CompareFiles(const FileName1, FileName2: String; Size: Int64): Boolean;
   var
@@ -1298,7 +1627,7 @@ var
 
           UpdateStatistics(Statistics);
 
-        until Terminated or not Result or (DoneBytes >= Size);
+        until NOT _callback.commonCheckRunning or NOT Result or (DoneBytes >= Size);
       finally
         File2.Free;
       end;
@@ -1307,73 +1636,97 @@ var
     end;
   end;
 
-var
-  isEqual: Boolean;
-  dirIndex, fileIndex: Integer;
-  rec: TFileSyncRec;
+  procedure initInc;
+  var
+    isEqualSelected: Boolean = False;
+    isUnknowSelected: Boolean = False;
+  begin
+    totalInc:= 0;
+    equalInc:= 0;
+    notEqualInc:= 0;
+
+    if NOT (ffDuplicate in _filterFlags) then
+      Exit;
+
+    if ffEqual in _filterFlags then
+      isEqualSelected:= True;
+    if ffUnknown in _filterFlags then
+      isUnknowSelected:= True;
+
+    if isEqualSelected and isUnknowSelected then begin
+      equalInc:= 1;
+      notEqualInc:= -1;
+    end else if isEqualSelected then begin
+      equalInc:= 1;
+      totalInc:= 1;
+    end else if isUnknowSelected then begin
+      notEqualInc:= -1;
+      totalInc:= -1;
+    end;
+  end;
+
+  procedure doCompareByContent;
+  var
+    isEqual: Boolean;
+    dirIndex, fileIndex: Integer;
+    rec: TSyncRec;
+  begin
+    Statistics.DoneBytes:= 0;
+    Statistics.TotalBytes:= 0;
+    for dirIndex := 0 to _fullTree.Count - 1 do
+    begin
+      for fileIndex := 0 to _fullTree.dirItem(dirIndex).fileCount - 1 do
+      begin
+        rec := _fullTree.getSyncRec(dirIndex, fileIndex);
+        if rec.isFile and (rec.state = srsUnknown) then
+        begin
+          Statistics.TotalBytes+= rec.leftFile.Size;
+        end;
+      end;
+    end;
+    UpdateStatistics(Statistics);
+
+    for dirIndex := 0 to _fullTree.Count - 1 do
+    begin
+      for fileIndex := 0 to _fullTree.dirItem(dirIndex).fileCount - 1 do
+      begin
+        if NOT _callback.commonCheckRunning then
+          Exit;
+        rec := _fullTree.getSyncRec(dirIndex, fileIndex);
+        if rec.isDir then
+          continue;
+        if rec.state <> srsUnknown then
+          continue;
+        try
+          isEqual:= CompareFiles(rec.leftFile.FullPath, rec.rightFile.FullPath, rec.leftFile.Size);
+          if isEqual then begin
+            _callback.onCheckContentThreadCountUpdated( totalInc, equalInc, notEqualInc );
+            rec.state := srsEqual;
+          end else begin
+            if cfAsymmetric in rec.option.flags then
+              rec.state := srsCopyToRight
+            else
+              rec.state := srsNotEq;
+          end;
+          if rec.action = srsUnknown then
+            rec.action := rec.state;
+        except
+          on E: Exception do
+            DCDebug('[SyncDirs::CmpContentThread] ' + E.Message);
+        end;
+      end;
+    end;
+  end;
+
 begin
+  initInc;
   Synchronize(@_callback.onCheckContentThreadStart);
   Buffer1:= GetMem(BUF_LEN);
   Buffer2:= GetMem(BUF_LEN);
   try
     if (Buffer1 = nil) or (Buffer2 = nil) then
       raise EOutOfMemory.Create(SOutOfMemory);
-
-    with _callback do
-    begin
-      Statistics.DoneBytes:= 0;
-      Statistics.TotalBytes:= 0;
-      for dirIndex := 0 to _fullTree.Count - 1 do
-      begin
-        for fileIndex := 0 to _fullTree.dirItem(dirIndex).fileCount - 1 do
-        begin
-          if Terminated then Exit;
-          rec := _fullTree.fileSyncRec(dirIndex, fileIndex);
-          if NOT rec.isDir and (rec.state = srsUnknown) then
-          begin
-            Statistics.TotalBytes+= rec.leftFile.Size;
-          end;
-        end;
-      end;
-      UpdateStatistics(Statistics);
-    end;
-
-    with _callback do
-    for dirIndex := 0 to _fullTree.Count - 1 do
-    begin
-      for fileIndex := 0 to _fullTree.dirItem(dirIndex).fileCount - 1 do
-      begin
-        if Terminated then Exit;
-        rec := _fullTree.fileSyncRec(dirIndex, fileIndex);
-        if NOT rec.isDir and (rec.state = srsUnknown) then
-        begin
-          try
-            isEqual:= CompareFiles(rec.leftFile.FullPath, rec.rightFile.FullPath, rec.leftFile.Size);
-            if Terminated then Exit;
-            if isEqual then
-            begin
-              _callback.onCheckContentThreadCountUpdated( 1, -1 );
-              rec.state := srsEqual
-            end
-            else begin
-              if cfAsymmetric in rec.option.flags then begin
-                rec.state := srsCopyToRight;
-              end else begin
-                rec.state := srsNotEq;
-              end;
-            end;
-            if rec.action = srsUnknown then
-            begin
-              rec.action := rec.state;
-            end;
-          except
-            on E: Exception do
-              DCDebug('[SyncDirs::CmpContentThread] ' + E.Message);
-          end;
-        end;
-      end;
-    end;
-    _done := True;
+    doCompareByContent;
     Synchronize(@_callback.onCheckContentThreadReapplyFilter);
   finally
     Synchronize(@_callback.onCheckContentThreadFinish);
@@ -1404,9 +1757,11 @@ end;
 
 constructor TSyncDirsCheckContentThread.Create(
   const fullTree: TTwoLevelTree;
+  const filterFlags: TFilterFlags;
   const callback: ISyncDirsCheckContentThreadCallback );
 begin
   _fullTree:= fullTree;
+  _filterFlags:= filterFlags;
   _callback:= callback;
   _mutex:= TCriticalSection.Create;
   inherited Create(False);
@@ -1419,3 +1774,4 @@ begin
 end;
 
 end.
+

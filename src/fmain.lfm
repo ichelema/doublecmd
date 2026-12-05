@@ -287,8 +287,8 @@ object frmMain: TfrmMain
             AnchorSideRight.Side = asrBottom
             Left = 52
             Height = 10
-            Top = 1
-            Width = 342
+            Top = 3
+            Width = 340
             Anchors = [akTop, akLeft, akRight]
             BorderSpacing.Left = 2
             BorderSpacing.Right = 2
@@ -301,8 +301,8 @@ object frmMain: TfrmMain
             AnchorSideRight.Control = btnLeftDirectoryHotlist
             Left = 50
             Height = 1
-            Top = 0
-            Width = 346
+            Top = 2
+            Width = 344
             Alignment = taCenter
             Anchors = [akTop, akLeft, akRight]
             BorderSpacing.Left = 2
@@ -364,13 +364,13 @@ object frmMain: TfrmMain
           Left = 0
           Height = 32
           Top = 10
-          Width = 123
+          Width = 103
           Align = alTop
           AutoSize = True
           BevelOuter = bvNone
           ChildSizing.TopBottomSpacing = 2
           ClientHeight = 32
-          ClientWidth = 123
+          ClientWidth = 103
           TabOrder = 0
           Visible = False
           object btnRightDrive: TSpeedButton
@@ -388,8 +388,8 @@ object frmMain: TfrmMain
             AnchorSideRight.Control = btnRightEqualLeft
             AnchorSideBottom.Control = pnlRightTools
             AnchorSideBottom.Side = asrBottom
-            Left = 77
-            Height = 28
+            Left = 57
+            Height = 24
             Top = 2
             Width = 23
             Anchors = [akTop, akRight, akBottom]
@@ -401,7 +401,7 @@ object frmMain: TfrmMain
             AnchorSideRight.Control = btnRightHome
             AnchorSideBottom.Control = pnlRightTools
             AnchorSideBottom.Side = asrBottom
-            Left = 54
+            Left = 34
             Height = 28
             Top = 2
             Width = 23
@@ -414,7 +414,7 @@ object frmMain: TfrmMain
             AnchorSideRight.Control = btnRightUp
             AnchorSideBottom.Control = pnlRightTools
             AnchorSideBottom.Side = asrBottom
-            Left = 31
+            Left = 11
             Height = 28
             Top = 2
             Width = 23
@@ -427,7 +427,7 @@ object frmMain: TfrmMain
             AnchorSideRight.Control = btnRightRoot
             AnchorSideBottom.Control = pnlRightTools
             AnchorSideBottom.Side = asrBottom
-            Left = 25
+            Left = -12
             Height = 28
             Hint = 'Directory Hotlist'
             Top = 2
@@ -442,7 +442,7 @@ object frmMain: TfrmMain
             AnchorSideRight.Side = asrBottom
             AnchorSideBottom.Control = pnlRightTools
             AnchorSideBottom.Side = asrBottom
-            Left = 100
+            Left = 80
             Height = 28
             Hint = 'Show current directory of the left panel in the right panel'
             Top = 2
@@ -459,7 +459,7 @@ object frmMain: TfrmMain
             AnchorSideRight.Side = asrBottom
             Left = 52
             Height = 10
-            Top = 1
+            Top = 3
             Width = 0
             Anchors = [akTop, akLeft, akRight]
             BorderSpacing.Left = 2
@@ -473,7 +473,7 @@ object frmMain: TfrmMain
             AnchorSideRight.Control = btnRightDirectoryHotlist
             Left = 50
             Height = 1
-            Top = 0
+            Top = 2
             Width = 0
             Alignment = taCenter
             Anchors = [akTop, akLeft, akRight]
@@ -1262,6 +1262,7 @@ object frmMain: TfrmMain
       end
       object mnuOpenStash: TMenuItem
         Caption = 'Open Stash'
+        OnClick = mnuOpenStashClick
       end
       object mnuCmdSwapSourceTarget: TMenuItem
         Action = actExchange
@@ -3274,20 +3275,20 @@ object frmMain: TfrmMain
     Enabled = False
     Interval = 100
     OnTimer = AllProgressOnUpdateTimer
-    left = 704
-    top = 152
+    Left = 704
+    Top = 152
   end
   object imgLstActions: TImageList
-    left = 64
-    top = 224
+    Left = 64
+    Top = 224
   end
   object imgLstDirectoryHotlist: TImageList
-    left = 200
-    top = 224
+    Left = 200
+    Top = 224
   end
   object pmFavoriteTabs: TPopupMenu
     Images = imgLstActions
-    left = 128
-    top = 152
+    Left = 128
+    Top = 152
   end
 end

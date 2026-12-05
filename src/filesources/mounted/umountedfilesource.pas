@@ -8,7 +8,7 @@ uses
   Classes, SysUtils, Generics.Collections,
   Dialogs,
   uFile, uFileSource, uFileSourceManager,
-  uFileSystemFileSource, uWcxArchiveFileSource,
+  uFileSystemFileSource, uArchiveFileSource,
   uFileSourceProperty, uFileSourceOperation, uFileSourceOperationTypes,
   uLng, uDCUtils, DCStrUtils;
 
@@ -175,15 +175,13 @@ var
   logicPath: String;
 begin
   Result:= EmptyStr;
-  if IsPathAtRoot(APath) then
-    logicPath:= PathDelim
-  else
-    logicPath:= APath.Substring( self.GetRootDir.Length - 1 );
+  logicPath:= APath.Substring( self.GetRootDir.Length - 1 );
+  logicPath:= IncludeTrailingPathDelimiter( logicPath );
   for mountPoint in _mountPoints do begin
-    if IncludeTrailingPathDelimiter(logicPath) = mountPoint.point then
-      Exit(mountPoint.path);
     if logicPath.StartsWith(mountPoint.point) then begin
       Result:= mountPoint.path + logicPath.Substring(mountPoint.point.Length);
+      if NOT APath.EndsWith(PathDelim) then
+        Result:= ExcludeTrailingPathDelimiter(Result);
       Exit;
     end;
   end;
@@ -220,7 +218,7 @@ end;
 function TMountedFileSource.GetProperties: TFileSourceProperties;
 begin
   Result:= inherited GetProperties;
-  Result:= Result + [fspMounted];
+  Result:= Result + [fspMounted] - [fspListFlatView];
 end;
 
 function TMountedFileSource.GetParentDir(sPath : String): String;
@@ -230,12 +228,12 @@ end;
 
 function TMountedFileSource.GetRootDir(sPath: String): String;
 begin
-  Result:= PathDelim + PathDelim + PathDelim + 'mount' + PathDelim;
+  Result:= PathDelim;
 end;
 
 function TMountedFileSource.IsPathAtRoot(Path: String): Boolean;
 begin
-  Result:= ( IncludeTrailingPathDelimiter(Path)=self.GetRootDir );
+  Result:= ( Path=self.GetRootDir );
 end;
 
 function TMountedFileSource.CreateListOperation(TargetPath: String): TFileSourceOperation;
@@ -287,7 +285,7 @@ var
 begin
   if params.phase<>TFileSourceConsultPhase.source then
     Exit;
-  if NOT params.partnerFS.IsClass(TWcxArchiveFileSource) then
+  if NOT params.partnerFS.IsClass(TArchiveFileSource) then
     Exit;
   if params.files = nil then
     Exit;

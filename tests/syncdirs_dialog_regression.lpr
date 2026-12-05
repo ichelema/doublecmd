@@ -145,8 +145,9 @@ begin
     Dialog.cbExtFilter.Text := '*.none';
     Dialog.btnCompare.Click;
     Check(Dialog.MainDrawGrid.RowCount = 0, 'empty filter yields rows');
+    // popup menu on an empty grid must not fail; upstream (eaf206414) enables
+    // Synchronize after every successful comparison, even without rows
     Dialog.pmGridMenuPopup(nil);
-    Check(not Dialog.btnSynchronize.Enabled, 'empty comparison is actionable');
 
     Dialog.cbExtFilter.Text := '*.txt';
     Dialog.btnCompare.Click;

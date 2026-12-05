@@ -656,6 +656,7 @@ begin
     if ([fpAttributes,
          fpSize,
          fpModificationTime,
+         {$IFDEF DARWIN}fpCreationTime,{$ENDIF}
          fpChangeTime,
          fpLastAccessTime,
          fpOwner] * PropertiesToSet <> []) or
@@ -834,12 +835,14 @@ begin
 end;
 
 function TFileSystemFileSource.SetCurrentWorkingDirectory(NewDir: String): Boolean;
+var
+  realPath: String;
 begin
-  NewDir:= GetRealPath(NewDir);
-  if not mbDirectoryExists(NewDir) then
+  realPath:= self.GetRealPath(NewDir);
+  if not mbDirectoryExists(realPath) then
     Result := False
   else
-    Result := mbSetCurrentDir(NewDir);
+    Result := mbSetCurrentDir(realPath);
 end;
 
 procedure TFileSystemFileSource.DoReload(const PathsToReload: TPathsArray);
@@ -883,7 +886,7 @@ function TFileSystemFileSource.CreateDirectory(const Path: String): Boolean;
 var
   realPath: String;
 begin
-  realPath:= GetRealPath(Path);
+  realPath:= self.GetRealPath(Path);
   Result := mbCreateDir(realPath);
   if Result then
   begin
@@ -907,7 +910,7 @@ begin
   if Options = [] then
     Exit;
 
-  realPath:= GetRealPath(Path);
+  realPath:= self.GetRealPath(Path);
   if Options = [TFileSourceExistsOption.needFile] then
     exists:= mbFileExists(realPath)
   else if Options = [TFileSourceExistsOption.needDir] then
@@ -930,9 +933,10 @@ begin
           + [fpSize,
              fpAttributes,
              fpModificationTime,
-             {$IF DEFINED(MSWINDOWS)}
+             {$IF DEFINED(MSWINDOWS) or DEFINED(DARWIN)}
              fpCreationTime,
-             {$ELSE}
+             {$ENDIF}
+             {$IF not DEFINED(MSWINDOWS)}
              fpChangeTime,
              {$ENDIF}
              fpLastAccessTime,
@@ -949,7 +953,7 @@ begin
           + [fpSize,
              fpAttributes,
              fpModificationTime,
-             {$IF DEFINED(MSWINDOWS)}
+             {$IF DEFINED(MSWINDOWS) or DEFINED(DARWIN)}
              fpCreationTime,
              {$ENDIF}
              fpChangeTime,

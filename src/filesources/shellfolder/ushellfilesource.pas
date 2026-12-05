@@ -79,7 +79,7 @@ type
 implementation
 
 uses
-  ActiveX, ShellApi, ComObj,DCConvertEncoding,  uShellFolder, uShellListOperation,
+  ActiveX, ShellApi, ComObj, DCConvertEncoding,  uShellFolder, uShellListOperation,
   uShellCopyOperation, uShellFileOperation, uShellCreateDirectoryOperation,
   uShellExecuteOperation, uShellSetFilePropertyOperation, uShellFileSourceUtil,
   uShellDeleteOperation, uShellMoveOperation, UShellCalcStatisticsOperation,
