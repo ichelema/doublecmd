@@ -298,8 +298,17 @@ var
 begin
   if (aRow = FixedRows) and (DummyRows > 0) then
     // Don't draw the dummy row.
-    Exit
-  else if (aCol = 0) and (aRow >= LowestRow) then
+    Exit;
+
+  if gdSelected in aState then
+  begin
+    // The selection color of some Qt styles (e.g. Kvantum) is translucent:
+    // without a background the file panel below would show through.
+    Canvas.Brush.Color := Self.Color;
+    Canvas.FillRect(aRect);
+  end;
+
+  if (aCol = 0) and (aRow >= LowestRow) then
   begin
     inherited;
 
