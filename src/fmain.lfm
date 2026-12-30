@@ -516,15 +516,13 @@ object frmMain: TfrmMain
   object ConsoleSplitter: TSplitter
     Cursor = crVSplit
     Left = 0
-    Height = 3
+    Height = 6
     Top = 211
     Width = 760
     Align = alBottom
     AutoSnap = False
     OnCanResize = ConsoleSplitterCanResize
-    OnMoved = ConsoleSplitterMoved
     ResizeAnchor = akBottom
-    ResizeStyle = rsLine
     Visible = False
   end
   object pnlCommand: TPanel

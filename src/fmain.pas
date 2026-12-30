@@ -585,7 +585,6 @@ type
       {%H-}MousePos: TPoint; var {%H-}Handled: Boolean);
     procedure btnF8MouseDown(Sender: TObject; Button: TMouseButton;
       {%H-}Shift: TShiftState; X, Y: Integer);
-    procedure ConsoleSplitterMoved(Sender: TObject);
     procedure dskToolButtonMouseDown(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
     procedure FormKeyUp( Sender: TObject; var {%H-}Key: Word; Shift: TShiftState) ;
@@ -1399,22 +1398,6 @@ begin
   end;
 end;
 
-procedure TfrmMain.ConsoleSplitterMoved(Sender: TObject);
-var
-  AHeight: Integer;
-begin
-  AHeight:= nbConsole.Height + nbConsole.Tag - pnlCommand.Height;
-  if AHeight > 0 then
-  begin
-    nbConsole.Height := AHeight;
-    cmdConsole.Visible:= True;
-  end
-  else begin
-    cmdConsole.Hide;
-    nbConsole.Height := 0;
-  end;
-end;
-
 procedure TfrmMain.dskToolButtonMouseDown(Sender: TObject;
   Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 var
@@ -1519,11 +1502,25 @@ end;
 
 procedure TfrmMain.ConsoleSplitterCanResize(Sender: TObject;
   var NewSize: Integer; var Accept: Boolean);
+var
+  AHeight: Integer;
 begin
   // ConsoleSplitter is trying to resize pnlCommand,
   // so NewSize is the new size of pnlCommand.
   // Instead, resize nbConsole by the same difference.
-  nbConsole.Tag := NewSize;
+  // This is done while dragging: the line of rsLine is a separate window in Qt,
+  // and a Wayland tiling compositor moves the main window to make room for it.
+  Accept := False;
+  AHeight := nbConsole.Height + NewSize - pnlCommand.Height;
+  if AHeight > 0 then
+  begin
+    nbConsole.Height := AHeight;
+    cmdConsole.Visible:= True;
+  end
+  else begin
+    cmdConsole.Hide;
+    nbConsole.Height := 0;
+  end;
 end;
 
 procedure TfrmMain.ConvertToolbarBarConfig(BarFileName: String);

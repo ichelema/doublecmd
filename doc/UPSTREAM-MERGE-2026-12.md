@@ -56,7 +56,8 @@ Check these first on the next merge (`git diff origin/master -- <file>`).
   `src/foptions.{pas,lfm}`, doubled text in `src/ftreeviewmenu.{pas,lfm}`
   and `src/fileviews/ufileviewheader.pas` (Kvantum), minimum size of the
   copy/move dialog with its options in `src/fcopymovedlg.pas` (Hyprland),
-  background of the selected row in `src/udriveslist.pas` (Kvantum).
+  background of the selected row in `src/udriveslist.pas` (Kvantum), terminal
+  splitter without `rsLine` in `src/fmain.{pas,lfm}` (Hyprland).
 - **GTK3:** unconditional `XInitThreads` in
   `src/platform/unix/gtk3/interfaces.pas` (ICH-121).
 - **Archives:** `FollowLinks` walking `/` in
