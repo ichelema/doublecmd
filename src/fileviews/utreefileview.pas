@@ -77,11 +77,14 @@ type
 implementation
 
 uses
-  Math, LCLType, uGlobs, uFileSystemFileSource, uFileSourceListOperation,
+  Math, LCLType, DCStrUtils, uGlobs, uFileSystemFileSource, uFileSourceListOperation,
   uFileSourceOperationTypes, uFileSourceOperation, uFileSourceProperty,
   uFileSorting, uFileSourceWatcher, uWfxPluginFileSource, uThreadCoordinator;
 
 type
+
+  { Access to the protected members of the other views. }
+  TFileViewAccess = class(TFileView);
 
   { TTreeFileListBuilder }
 
@@ -797,10 +800,29 @@ begin
 end;
 
 procedure TTreeFileView.CloneTo(FileView: TFileView);
+var
+  I: Integer;
+  Target: TFileViewAccess absolute FileView;
 begin
   inherited CloneTo(FileView);
   if FileView is TTreeFileView then
-    TTreeFileView(FileView).FExpandedPaths.Assign(FExpandedPaths);
+    TTreeFileView(FileView).FExpandedPaths.Assign(FExpandedPaths)
+  else if FExpandedPaths.Count > 0 then
+  begin
+    // The other views list only the current directory: drop the children of
+    // the expanded directories and move the cursor to the one it was in.
+    for I := Target.FAllDisplayFiles.Count - 1 downto 0 do
+      if FileLevel(Target.FAllDisplayFiles[I]) > 0 then
+        Target.FAllDisplayFiles.Delete(I);
+    Target.Request([fvrqHashFileList]);
+
+    if StrBegins(LastActiveFile, CurrentPath) then
+    begin
+      I := Pos(PathDelim, LastActiveFile, Length(CurrentPath) + 1);
+      if I > 0 then
+        Target.LastActiveFile := Copy(LastActiveFile, 1, I - 1);
+    end;
+  end;
 end;
 
 procedure TTreeFileView.SaveConfiguration(AConfig: TXmlConfig; ANode: TXmlNode; ASaveHistory: Boolean);

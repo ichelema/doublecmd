@@ -12,6 +12,9 @@
     as TempRoot + Name and map them back from the list path;
   - files of different directories keep CurrentPath as list root;
   - on the local file system the list root stays CurrentPath, as before;
+  - switching from an expanded tree to the brief, columns or thumbnails view
+    lists the current directory only, with the cursor on the directory that
+    contained it, while a cloned tree keeps its expanded directories;
   - with lists loaded in threads a slow directory does not block the GUI
     thread, neither when it is expanded nor when the view is reloaded;
   - entering a directory from the tree does not re-apply the expansion of the
@@ -33,7 +36,8 @@ program treeview_wfx_regression;
 uses
   {$IFDEF UNIX}cthreads, cwstring,{$ENDIF}
   Interfaces, Forms, Classes, SysUtils, LCLType, uGlobs, uGlobsPaths,
-  uFileView, uFileViewNotebook, uTreeFileView, uPixMapManager, uFile,
+  uFileView, uFileViewNotebook, uTreeFileView, uBriefFileView,
+  uColumnsFileView, uThumbFileView, uPixMapManager, uFile,
   uFileSource, uFileSystemFileSource, uWfxPluginFileSource, uCryptProc,
   uDisplayFile, uFilePanelSelect;
 
@@ -66,7 +70,7 @@ begin
   Result := IndexOfPath(View, FullPath) >= 0;
 end;
 
-procedure CheckActive(View: TTreeFileView; const ActivePath: String);
+procedure CheckActive(View: TFileView; const ActivePath: String);
 var
   Active: TFile;
 begin
@@ -274,6 +278,41 @@ begin
   end;
 end;
 
+procedure CheckSwitchedView(Tree: TTreeFileView; View: TFileView; const Root: String);
+var
+  I: Integer;
+begin
+  Application.ProcessMessages;
+  for I := 0 to View.DisplayFiles.Count - 1 do
+    Check(View.DisplayFiles[I].FSFile.Path = Root, Format('%s lists only the current directory: %s',
+      [View.ClassName, View.DisplayFiles[I].FSFile.FullPath]));
+  Check(Listed(View, Root + 'dir1') and Listed(View, Root + 'top.txt'),
+    View.ClassName + ' lists the current directory');
+  CheckActive(View, Root + 'dir1');
+  Check(Listed(Tree, Root + 'dir1' + PathDelim + 'sub' + PathDelim + 'deep.txt'),
+    'the tree is not changed by ' + View.ClassName);
+end;
+
+procedure TestSwitchView(Notebook: TFileViewNotebook; Tree: TTreeFileView; const Root: String);
+var
+  Deep: String;
+  Copied: TTreeFileView;
+begin
+  Deep := Root + 'dir1' + PathDelim + 'sub' + PathDelim + 'deep.txt';
+  PressKey(Tree, Root + 'dir1' + PathDelim + 'sub', VK_RIGHT);
+  Tree.SetActiveFilename(Deep);
+  CheckActive(Tree, Deep);
+
+  CheckSwitchedView(Tree, TBriefFileView.Create(Notebook.AddPage, Tree), Root);
+  CheckSwitchedView(Tree, TColumnsFileView.Create(Notebook.AddPage, Tree, EmptyStr), Root);
+  CheckSwitchedView(Tree, TThumbFileView.Create(Notebook.AddPage, Tree), Root);
+
+  Copied := TTreeFileView.Create(Notebook.AddPage, Tree);
+  Application.ProcessMessages;
+  Check(Listed(Copied, Deep), 'a cloned tree stays expanded');
+  CheckActive(Copied, Deep);
+end;
+
 procedure TestFileSystem(const Root: String);
 var
   Form: TForm;
@@ -288,6 +327,7 @@ begin
     Check(Listed(View, Root + 'dir1' + PathDelim + 'child.txt'), 'local directory expands');
     View.SetActiveFilename(Root + 'dir1' + PathDelim + 'child.txt');
     CheckListRoot(View, Root, 1, 'local list root stays CurrentPath');
+    TestSwitchView(Notebook, View, Root);
   finally
     Form.Free;
   end;
