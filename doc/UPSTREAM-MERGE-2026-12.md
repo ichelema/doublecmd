@@ -48,7 +48,8 @@ Check these first on the next merge (`git diff origin/master -- <file>`).
   `GetFileListBuilderClass` in `ufileview.pas`, `TFileListBuilderClass` in
   `ufileviewworker.pas`, the tree exclusion in `DoColumnsView`.
 - **NonBlocking:** `TBGManager` in `src/uthreadcoordinator.pas` frees its
-  threads, and `TfrmMain.FormDestroy` waits for them (`waitForAll`).
+  threads, and `TfrmMain.FormDestroy` waits for them (`waitForAll`);
+  `FileSystemWatcherGuard` in `src/platform/ufilesystemwatcher.pas`.
 - **Qt6 combo box:** `src/platform/unix/qt6/uqtwsstdctrls.pas` registers the
   ancestors of `TCustomComboBox` first.
 - **Qt6/Wayland:** asynchronous drop in `src/fmain.pas`, no hints in
@@ -195,6 +196,11 @@ None of them is reported upstream yet.
   a background task was using them: "FileView is destroyed while loading file
   list!" (exit code 217), or a deadlock with the task waiting for the GUI
   thread. The main form now waits for the tasks, running their callbacks.
+- **Directory watcher race:** `TFileSystemWatcher` keeps a single unguarded
+  instance, created with the first watch and destroyed with the last one. Two
+  panels loading at the same time could wait forever for the thread of an
+  instance the other one had just created. The class methods are now guarded
+  (`filesource_regression` changes watches from two threads).
 
 ### Validation
 
@@ -206,7 +212,8 @@ previous `utreefileview.pas`.
 
 The regression programs do not include `doublecmd.lpr` and missed the startup
 crash: run the release binary too. It was driven with `xdotool` under Xvfb
-(change of directory, tree view, reload), and closed during a listing of the
-test plugin with a longer `SlowDelay`. Not covered: a real SFTP server.
+(change of directory in both panels, tree view, reload), closed during a
+listing of the test plugin with a longer `SlowDelay`, and started and closed
+210 times. Not covered: a real SFTP server and native Wayland.
 
 `SetActiveFile(String)` is now `SetActiveFilename`: two tests were adapted.

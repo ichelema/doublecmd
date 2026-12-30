@@ -3,9 +3,10 @@ program filesource_regression;
 {$mode objfpc}{$H+}
 
 uses
-  {$IFDEF UNIX}cthreads, cwstring,{$ENDIF}
+  {$IFDEF UNIX}cthreads, cwstring, BaseUnix,{$ENDIF}
   Interfaces, Classes, SysUtils, uFile, uFileSource, uFileSystemFileSource,
-  uFileSourceUtil, uMountedFileSource, uStashFilesBackend, DCOSUtils;
+  uFileSourceUtil, uMountedFileSource, uStashFilesBackend, uFileSourceWatcher,
+  DCOSUtils;
 
 type
   TMappedFileSystem = class(TFileSystemFileSource)
@@ -18,6 +19,15 @@ type
 
   TListener = class
     procedure Changed(Sender: TObject);
+  end;
+
+  { Changes the watched directory again and again, as a file view does. }
+  TWatchingThread = class(TThread)
+  public
+    Path: String;
+    Done: Boolean;
+    procedure WatcherEvent(const {%H-}EventData: TFSWatcherEventData);
+    procedure Execute; override;
   end;
 
 var
@@ -294,6 +304,52 @@ begin
   end;
 end;
 
+procedure TWatchingThread.WatcherEvent(const EventData: TFSWatcherEventData);
+begin
+end;
+
+procedure TWatchingThread.Execute;
+var
+  I: Integer;
+begin
+  for I := 1 to 3000 do
+  begin
+    LocalFileSystem.GetWatcher.addWatch(Path, [wfFileNameChange], @WatcherEvent, Self);
+    LocalFileSystem.GetWatcher.removeWatch(Path, @WatcherEvent);
+  end;
+  Done := True;
+end;
+
+{ File views load in background threads: they share the only watcher, which is
+  created with the first watch and destroyed with the last one. }
+procedure TestWatcherThreads;
+var
+  Threads: array[0..1] of TWatchingThread;
+  I: Integer;
+  Limit: QWord;
+begin
+  LocalFileSystem := TFileSystemFileSource.GetFileSource;
+  for I := 0 to High(Threads) do
+  begin
+    Threads[I] := TWatchingThread.Create(True);
+    if I = 0 then Threads[I].Path := Scratch else Threads[I].Path := DirPath;
+  end;
+  for I := 0 to High(Threads) do Threads[I].Start;
+  Limit := GetTickCount64 + 60000;
+  for I := 0 to High(Threads) do
+  begin
+    while not Threads[I].Finished and (GetTickCount64 < Limit) do Sleep(10);
+    if not Threads[I].Finished then
+    begin
+      // The threads cannot be stopped: do not wait for them on exit
+      WriteLn('FAIL: watches changed by two threads: deadlock');
+      {$IFDEF UNIX}FpKill(FpGetpid, SIGKILL){$ELSE}Halt(1){$ENDIF};
+    end;
+    Check(Threads[I].Done, 'watches changed by two threads');
+    Threads[I].Free;
+  end;
+end;
+
 begin
   WriteLn('START: file source regressions');
   if ParamCount <> 1 then
@@ -322,6 +378,8 @@ begin
     TestMountedFileSystem;
     WriteLn('CHECK: stash lifetime and notifications');
     TestStashBackend;
+    WriteLn('CHECK: directory watches changed by two threads');
+    TestWatcherThreads;
     { WFX empty-directory and file/directory existence checks remain manual. }
     WriteLn('PASS: filesystem and stash regression checks');
   finally
