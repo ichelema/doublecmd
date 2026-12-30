@@ -883,7 +883,7 @@ begin
           else if not ChooseFileSource(TargetPage.FileView, TargetPage.FileView.FileSource, aFile) then
             begin
               ChooseFileSource(TargetPage.FileView, aFile.Path);
-              TargetPage.FileView.SetActiveFile(aFile.Name);
+              TargetPage.FileView.SetActiveFilename(aFile.Name);
             end;
         end
       else if aFile.IsDirectory or aFile.IsLinkToDirectory then
@@ -922,7 +922,7 @@ begin
             end;
             TargetPage.FileView.AddFileSource(SourcePage.FileView.FileSource, aFile.Path);
           end;
-          TargetPage.FileView.SetActiveFile(aFile.Name);
+          TargetPage.FileView.SetActiveFilename(aFile.Name);
         except
           on e: EFileSourceException do
             MessageDlg('Error', e.Message, mtError, [mbOK], 0);
@@ -1215,7 +1215,7 @@ begin
           if not mbCompareFileNames(AFileView.CurrentPath, AFile.Path) then
           begin
             AFileView.CurrentPath:= AFile.Path;
-            AFileView.SetActiveFile(AFile.Name);
+            AFileView.SetActiveFilename(AFile.Name);
           end;
         end;
         AFile.Free;
@@ -1345,7 +1345,7 @@ begin
       NewPage := OpenArchive(aFile)
     else begin
       NewPage := OpenTab(aFile.Path);
-      NewPage.FileView.SetActiveFile(aFile.Name);
+      NewPage.FileView.SetActiveFilename(aFile.Name);
     end;
   finally
     FreeAndNil(aFile);
@@ -2257,91 +2257,81 @@ begin
   end;
 end;
 
-procedure TMainCommands.cm_BriefView(const Params: array of string);
+procedure DoBriefView(WorkingFileView: TFileView; WorkingNotebook: TFileViewNotebook);
 var
   aFileView: TFileView;
 begin
+  if (WorkingFileView is TColumnsFileView) then
+  begin
+    // Save current file view type
+    WorkingNotebook.ActivePage.BackupViewClass := TFileViewClass(WorkingFileView.ClassType);
+    // Save current columns set name
+    WorkingNotebook.ActivePage.BackupColumnSet:= TColumnsFileView(WorkingFileView).ActiveColm;
+  end;
+  aFileView:= TBriefFileView.Create(WorkingNotebook.ActivePage, WorkingFileView);
+  WorkingNotebook.ActivePage.FileView:= aFileView;
+end;
+
+procedure TMainCommands.cm_BriefView(const Params: array of string);
+begin
   with frmMain do
   begin
-    aFileView:= TBriefFileView.Create(ActiveNotebook.ActivePage, ActiveFrame);
-    ActiveNotebook.ActivePage.FileView:= aFileView;
+    DoBriefView(ActiveFrame, ActiveNotebook);
     ActiveFrame.SetFocus;
   end;
 end;
 
 procedure TMainCommands.cm_LeftBriefView(const Params: array of string);
-var
-  aFileView: TFileView;
 begin
-  with frmMain do
-  begin
-    aFileView:= TBriefFileView.Create(LeftTabs.ActivePage, FrameLeft);
-    LeftTabs.ActivePage.FileView:= aFileView;
-  end;
+  with frmMain do DoBriefView(FrameLeft, LeftTabs);
 end;
 
 procedure TMainCommands.cm_RightBriefView(const Params: array of string);
+begin
+  with frmMain do DoBriefView(FrameRight, RightTabs);
+end;
+
+function DoColumnsView(const Params: array of string; WorkingFileView: TFileView; WorkingNotebook: TFileViewNotebook): Boolean;
 var
+  AParam: String;
   aFileView: TFileView;
 begin
-  with frmMain do
+  GetParamValue(Params, 'columnset', AParam);
+  // TTreeFileView inherits from TColumnsFileView: it must be replaced here
+  if (WorkingFileView is TColumnsFileView) and not (WorkingFileView is TTreeFileView) then
   begin
-    aFileView:= TBriefFileView.Create(RightTabs.ActivePage, FrameRight);
-    RightTabs.ActivePage.FileView:= aFileView;
+    Result:= False;
+    TColumnsFileView(WorkingFileView).SetColumnSet(AParam)
+  end
+  else begin
+    if (Length(AParam) = 0) and (WorkingNotebook.ActivePage.BackupViewClass = TColumnsFileView) then
+    begin
+      WorkingNotebook.ActivePage.BackupViewClass:= nil;
+      AParam:= WorkingNotebook.ActivePage.BackupColumnSet;
+    end;
+    aFileView:= TColumnsFileView.Create(WorkingNotebook.ActivePage, WorkingFileView, AParam);
+    WorkingNotebook.ActivePage.FileView:= aFileView;
+    Result:= True;
   end;
 end;
 
 procedure TMainCommands.cm_ColumnsView(const Params: array of string);
-var
-  AParam: String;
-  aFileView: TFileView;
 begin
   with frmMain do
   begin
-    GetParamValue(Params, 'columnset', AParam);
-    // TTreeFileView inherits from TColumnsFileView: it must be replaced here
-    if (ActiveFrame is TColumnsFileView) and not (ActiveFrame is TTreeFileView) then
-      TColumnsFileView(ActiveFrame).SetColumnSet(AParam)
-    else begin
-      aFileView:= TColumnsFileView.Create(ActiveNotebook.ActivePage, ActiveFrame, AParam);
-      ActiveNotebook.ActivePage.FileView:= aFileView;
+    if DoColumnsView(Params, ActiveFrame, ActiveNotebook) then
       ActiveFrame.SetFocus;
-    end;
   end;
 end;
 
 procedure TMainCommands.cm_LeftColumnsView(const Params: array of string);
-var
-  AParam: String;
-  aFileView: TFileView;
 begin
-  with frmMain do
-  begin
-    GetParamValue(Params, 'columnset', AParam);
-    if (FrameLeft is TColumnsFileView) and not (FrameLeft is TTreeFileView) then
-      TColumnsFileView(FrameLeft).SetColumnSet(AParam)
-    else begin
-      aFileView:= TColumnsFileView.Create(LeftTabs.ActivePage, FrameLeft, AParam);
-      LeftTabs.ActivePage.FileView:= aFileView;
-    end;
-  end;
+  with frmMain do DoColumnsView(Params, FrameLeft, LeftTabs);
 end;
 
 procedure TMainCommands.cm_RightColumnsView(const Params: array of string);
-var
-  AParam: String;
-  aFileView: TFileView;
 begin
-  with frmMain do
-  begin
-    GetParamValue(Params, 'columnset', AParam);
-    if (FrameRight is TColumnsFileView) and not (FrameRight is TTreeFileView) then
-      TColumnsFileView(FrameRight).SetColumnSet(AParam)
-    else begin
-      aFileView:= TColumnsFileView.Create(RightTabs.ActivePage, FrameRight, AParam);
-      RightTabs.ActivePage.FileView:= aFileView;
-    end;
-  end;
+  with frmMain do DoColumnsView(Params, FrameRight, RightTabs);
 end;
 
 procedure ToggleOrNotToOrFromThumbnailsView(WorkingFileView: TFileView; WorkingNotebook: TFileViewNotebook);
@@ -2620,7 +2610,7 @@ begin
       Operation.Execute;
 
       sPath := ExtractFileName(ExcludeTrailingPathDelimiter(sPath));
-      ActiveFrame.SetActiveFile(sPath);
+      ActiveFrame.SetActiveFilename(sPath);
     end;
   finally
     FreeAndNil(Operation);
@@ -3261,7 +3251,7 @@ begin
     ActiveFrame.Reload(True);
     if ActiveFrame.FileSource.IsClass(TFileSystemFileSource) then
     begin
-      UpdateDiskCount;
+      ReloaddDrives;
       UpdateSelectedDrives;
     end;
   end;
@@ -3981,7 +3971,7 @@ begin
         end;
         FileClose(hFile);
         fs.Reload(ExtractFilePath(sNewFile));
-        ActiveFrame.SetActiveFile(sNewFile);
+        ActiveFrame.SetActiveFilename(sNewFile);
       end
       else if FPS_ISDIR(Attrs) then
       begin

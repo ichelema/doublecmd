@@ -6,6 +6,7 @@
   as the plugin file system. The tree view can then be exercised on a
   TWfxPluginFileSource, the file source of SFTP via the FTP plugin,
   without a network connection. Listing only: no file operations.
+  A directory named "slow" takes SlowDelay milliseconds to list.
 
   Build from the repository root:
 
@@ -18,6 +19,9 @@ library treeview_wfx_plugin;
 
 uses
   SysUtils, WfxPlugin;
+
+const
+  SlowDelay = 700;
 
 type
   PSearchRec = ^TSearchRec;
@@ -58,6 +62,8 @@ var
 begin
   Result := wfxInvalidHandle;
   if Root = '' then Exit;
+  if ExtractFileName(ExcludeTrailingPathDelimiter(StrPas(Path))) = 'slow' then
+    Sleep(SlowDelay);
   New(Search);
   if FindFirst(Root + IncludeTrailingPathDelimiter(StrPas(Path)) + '*',
                faAnyFile, Search^) = 0 then

@@ -56,7 +56,7 @@ procedure TTestTreeView.Expand(const APath: String);
 var
   Key: Word;
 begin
-  SetActiveFile(APath);
+  SetActiveFilename(APath);
   Key := VK_RIGHT;
   DoHandleKeyDown(Key, []);
   Check(Key = 0, 'Tree expansion key was not handled');

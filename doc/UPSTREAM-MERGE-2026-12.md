@@ -44,6 +44,11 @@ Check these first on the next merge (`git diff origin/master -- <file>`).
   `NeedsReload` and a virtual `CloneSelectedOrActiveFiles` in `ufileview.pas`,
   `cm_View` (`cursor`) and `cm_Edit` rooting the file list at the file own
   directory in `src/umaincommands.pas`, and `tests/treeview_wfx_*`.
+  Added with the second merge (below): a virtual `AddWorker` and
+  `GetFileListBuilderClass` in `ufileview.pas`, `TFileListBuilderClass` in
+  `ufileviewworker.pas`, the tree exclusion in `DoColumnsView`.
+- **NonBlocking:** `TBGManager.background` in `src/uthreadcoordinator.pas`
+  frees its threads (upstream leaks one per task, below).
 - **Qt6/Wayland:** asynchronous drop in `src/fmain.pas`, no hints in
   `src/foptions.{pas,lfm}`, doubled text in `src/ftreeviewmenu.{pas,lfm}`
   and `src/fileviews/ufileviewheader.pas` (Kvantum).
@@ -144,3 +149,46 @@ Test adaptations:
 - `language/doublecmd.he.po` and `doublecmd.fr.po` have malformed headers
   upstream (`msgfmt -c`); Double Commander loads them.
 - `doublecmd.ko.po` raises `EStringListError` at startup (ICH-125).
+
+## Second merge, 2026-12-30
+
+Upstream `master` at `9fa3c3cb3`, 121 commits after `76705275e`; 74 of them
+are the NonBlocking series (steps 1 to 73): directories, drives and plugins
+are loaded in background threads. Three files conflicted:
+
+- `src/fileviews/ufileview.pas`: `IsLoadingFileList` is gone upstream
+  (`isLoadProcessing`, `isCreateWorkerWorking`); the fork's `NeedsReload` stays.
+- `src/fileviews/ufileviewheader.pas`: upstream's `SetURIInNewThread`.
+- `src/umaincommands.pas`: upstream's `DoColumnsView`, with the tree exclusion.
+
+### Tree File View and NonBlocking
+
+Git merged `utreefileview.pas` without conflicts, but it was no longer correct:
+
+- `AfterChangePath` can run in a background thread, where the new list is
+  loaded before the inherited method returns. The expansion state is now
+  cleared first, in the GUI thread.
+- Expanded WFX directories were listed in the GUI thread. The FTP plugin holds
+  `ListLock` while it connects and waits for the GUI thread (log window,
+  password), so expanding a row while another panel was connecting could
+  deadlock. They are now listed by a `TBGTask`, and on a reload by the worker
+  that loads the file list (`TTreeFileListBuilder`), so the tree still changes
+  in one step. The local file system is still expanded at once.
+- Watches of expanded directories were not removed when the view had already
+  switched to another file source, such as an archive.
+
+### Upstream thread leak
+
+`TBGManager` never freed its `TBGThread` objects. A task started from a
+background thread runs there, and its own thread stayed suspended forever:
+one more thread for every `..`. Not reported upstream yet.
+
+### Validation
+
+Same environment and commands as above. All regression programs pass, except
+the known `fileview_saved_path_regression`. `treeview_wfx_regression` now also
+covers lists loaded in threads (slow directory, reload, change of directory,
+leaked threads) and fails with the previous `utreefileview.pas`. Not covered:
+a real SFTP server.
+
+`SetActiveFile(String)` is now `SetActiveFilename`: two tests were adapted.

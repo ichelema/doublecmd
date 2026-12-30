@@ -7,9 +7,24 @@ interface
 uses
   Classes, SysUtils, Graphics, Controls,
   DCXmlConfig,
-  uDisplayFile, uFile, uFileView, uColumnsFileView;
+  uDisplayFile, uFile, uFileSource, uFileView, uFileViewWorker, uColumnsFileView;
 
 type
+
+  { TTreeChildrenLoader }
+
+  { Lists directories without touching the view, so it can run in any thread. }
+  TTreeChildrenLoader = class
+  private
+    FFileSource: IFileSource;
+    FPaths: TStringList;   // full paths; Objects: listed TFiles, nil on error
+    FGeneration: Integer;  // file list of the view the paths belong to
+  public
+    constructor Create(AFileSource: IFileSource; AGeneration: Integer);
+    destructor Destroy; override;
+    procedure Load(Index: Integer);
+    procedure LoadAll(const {%H-}objParam: TObject);
+  end;
 
   { TTreeFileView }
 
@@ -19,17 +34,26 @@ type
   private
     FExpandedPaths: TStringList;
     FWatchedPaths: TStringList;
+    FReloadedChildren: TTreeChildrenLoader; // listed together with the file list being loaded
+    FGeneration: Integer;                   // incremented when a new file list is loaded
     procedure AddSubdirWatch(const APath: String);
     procedure RemoveSubdirWatches(const APrefix: String);
     function ExpanderWidth: Integer;
     function FileLevel(AFile: TDisplayFile): Integer;
     function IsExpandable(AFile: TDisplayFile): Boolean;
     function IsExpanded(AFile: TDisplayFile): Boolean;
+    procedure ClearExpandedPaths;
+    procedure SetReloadedChildren(const objParam: TObject);
+    procedure LoadChildren(ALoader: TTreeChildrenLoader);
+    procedure ChildrenLoaded(const objParam: TObject);
+    procedure InsertChildren(ALoader: TTreeChildrenLoader; Index: Integer);
     procedure ExpandDirectory(AFile: TDisplayFile);
     procedure CollapseDirectory(AFile: TDisplayFile);
     procedure ToggleExpanded(AFile: TDisplayFile);
     procedure ReorderTree(AList: TDisplayFiles);
   protected
+    procedure AddWorker(const Worker: TFileViewWorker; SetEvents: Boolean = True); override;
+    function GetFileListBuilderClass: TFileListBuilderClass; override;
     procedure SortAllDisplayFiles; override;
     procedure DisplayFileListChanged; override;
     procedure DoHandleKeyDown(var Key: Word; Shift: TShiftState); override;
@@ -53,9 +77,120 @@ type
 implementation
 
 uses
-  Math, LCLType, uGlobs, uFileSource, uFileSystemFileSource, uFileSourceListOperation,
+  Math, LCLType, uGlobs, uFileSystemFileSource, uFileSourceListOperation,
   uFileSourceOperationTypes, uFileSourceOperation, uFileSourceProperty,
-  uFileViewWorker, uFileSorting, uFileSourceWatcher, uWfxPluginFileSource;
+  uFileSorting, uFileSourceWatcher, uWfxPluginFileSource, uThreadCoordinator;
+
+type
+
+  { TTreeFileListBuilder }
+
+  { Lists the expanded directories in the loading thread too, so that the
+    tree is updated in one step and the GUI thread never waits for them. }
+  TTreeFileListBuilder = class(TFileListBuilder)
+  private
+    FLoader: TTreeChildrenLoader;
+    FOnChildrenLoaded: TThreadObjectParamMethod;
+    procedure DoChildrenLoaded;
+  protected
+    procedure Execute; override;
+  public
+    destructor Destroy; override;
+  end;
+
+function CompareByDepth(List: TStringList; Index1, Index2: Integer): Integer;
+var
+  I, D1, D2: Integer;
+begin
+  D1 := 0;
+  D2 := 0;
+  for I := 1 to Length(List[Index1]) do
+    if List[Index1][I] = PathDelim then Inc(D1);
+  for I := 1 to Length(List[Index2]) do
+    if List[Index2][I] = PathDelim then Inc(D2);
+  Result := D1 - D2;
+end;
+
+{ TTreeChildrenLoader }
+
+constructor TTreeChildrenLoader.Create(AFileSource: IFileSource; AGeneration: Integer);
+begin
+  inherited Create;
+  FFileSource := AFileSource;
+  FGeneration := AGeneration;
+  FPaths := TStringList.Create;
+  FPaths.CaseSensitive := FileNameCaseSensitive;
+end;
+
+destructor TTreeChildrenLoader.Destroy;
+var
+  I: Integer;
+begin
+  for I := 0 to FPaths.Count - 1 do
+    FPaths.Objects[I].Free;
+  FPaths.Free;
+  inherited Destroy;
+end;
+
+procedure TTreeChildrenLoader.Load(Index: Integer);
+var
+  ListOp: TFileSourceListOperation;
+begin
+  if not (fsoList in FFileSource.GetOperationsTypes) then Exit;
+  try
+    ListOp := FFileSource.CreateListOperation(
+      IncludeTrailingPathDelimiter(FPaths[Index])) as TFileSourceListOperation;
+    if not Assigned(ListOp) then Exit;
+    try
+      ListOp.Execute;
+      if ListOp.Result = fsorFinished then
+        FPaths.Objects[Index] := ListOp.ReleaseFiles;
+    finally
+      ListOp.Free;
+    end;
+  except
+    // No permission or vanished directory: leave collapsed, no crash
+  end;
+end;
+
+procedure TTreeChildrenLoader.LoadAll(const objParam: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to FPaths.Count - 1 do
+    Load(I);
+end;
+
+{ TTreeFileListBuilder }
+
+destructor TTreeFileListBuilder.Destroy;
+begin
+  FLoader.Free;
+  inherited Destroy;
+end;
+
+procedure TTreeFileListBuilder.DoChildrenLoaded;
+begin
+  FOnChildrenLoaded(FLoader);
+  FLoader := nil;  // owned by the view now
+end;
+
+procedure TTreeFileListBuilder.Execute;
+var
+  I: Integer;
+begin
+  if Assigned(FLoader) then
+  begin
+    for I := 0 to FLoader.FPaths.Count - 1 do
+    begin
+      if Aborted then Exit;
+      FLoader.Load(I);
+    end;
+    if Aborted then Exit;
+    TThread.Synchronize(Thread, @DoChildrenLoaded);
+  end;
+  inherited Execute;
+end;
 
 { TTreeFileView }
 
@@ -75,6 +210,7 @@ begin
   inherited Destroy;
   FreeAndNil(FExpandedPaths);
   FreeAndNil(FWatchedPaths);
+  FreeAndNil(FReloadedChildren);
 end;
 
 procedure TTreeFileView.AddSubdirWatch(const APath: String);
@@ -103,7 +239,8 @@ begin
     if (APrefix = EmptyStr) or
        (Copy(FWatchedPaths[I], 1, Length(APrefix)) = APrefix) then
     begin
-      FileSource.GetWatcher.removeWatch(FWatchedPaths[I], @WatcherEvent);
+      // Not FileSource: the view may have switched to another one already
+      TFileSystemFileSource.GetFileSource.GetWatcher.removeWatch(FWatchedPaths[I], @WatcherEvent);
       FWatchedPaths.Delete(I);
     end;
 end;
@@ -158,35 +295,95 @@ begin
             (FExpandedPaths.IndexOf(AFile.FSFile.FullPath) >= 0);
 end;
 
-procedure TTreeFileView.ExpandDirectory(AFile: TDisplayFile);
+procedure TTreeFileView.ClearExpandedPaths;
+begin
+  if Assigned(FWatchedPaths) then
+    RemoveSubdirWatches(EmptyStr);
+  if Assigned(FExpandedPaths) then
+    FExpandedPaths.Clear;
+end;
+
+function TTreeFileView.GetFileListBuilderClass: TFileListBuilderClass;
+begin
+  Result := TTreeFileListBuilder;
+end;
+
+procedure TTreeFileView.AddWorker(const Worker: TFileViewWorker; SetEvents: Boolean);
 var
-  ChildrenPath: String;
-  ListOp: TFileSourceListOperation;
+  Builder: TTreeFileListBuilder absolute Worker;
+begin
+  if (Worker is TTreeFileListBuilder) and Assigned(FExpandedPaths) and
+     (FExpandedPaths.Count > 0) then
+  begin
+    Builder.FLoader := TTreeChildrenLoader.Create(FileSource, FGeneration);
+    Builder.FLoader.FPaths.Assign(FExpandedPaths);
+    Builder.FOnChildrenLoaded := @SetReloadedChildren;
+  end;
+  inherited AddWorker(Worker, SetEvents);
+end;
+
+procedure TTreeFileView.SetReloadedChildren(const objParam: TObject);
+begin
+  FReloadedChildren.Free;
+  FReloadedChildren := TTreeChildrenLoader(objParam);
+end;
+
+procedure TTreeFileView.LoadChildren(ALoader: TTreeChildrenLoader);
+var
+  Task: TBGTask;
+begin
+  if gListFilesInThread and not FileSource.IsClass(TFileSystemFileSource) then
+  begin
+    // The FTP plugin holds a lock while it lists a directory and waits for
+    // the GUI thread (log window, password): waiting for that lock here,
+    // while another panel is loading, would be a deadlock.
+    Task := TBGTask.Create(Self, @ALoader.LoadAll, ALoader);
+    Task.onFinishedUIWithData := @ChildrenLoaded;
+    BGManager.background(Task);  // frees the loader
+  end
+  else
+  try
+    ALoader.LoadAll(nil);
+    ChildrenLoaded(ALoader);
+  finally
+    ALoader.Free;
+  end;
+end;
+
+procedure TTreeFileView.ChildrenLoaded(const objParam: TObject);
+var
+  Loader: TTreeChildrenLoader absolute objParam;
+  I: Integer;
+begin
+  // After a reload the expanded directories have been listed again
+  if (csDestroying in ComponentState) or (Loader.FGeneration <> FGeneration) then Exit;
+  for I := 0 to Loader.FPaths.Count - 1 do
+    InsertChildren(Loader, I);
+  Notify([fvnFileSourceFileListUpdated, fvnDisplayFileListChanged]);
+end;
+
+procedure TTreeFileView.InsertChildren(ALoader: TTreeChildrenLoader; Index: Integer);
+var
+  APath: String;
+  AFile: TDisplayFile;
   AFiles: TFiles;
   NewFiles: TDisplayFiles;
   DF: TDisplayFile;
-  I, InsAll, InsVis: Integer;
+  H, I, InsAll, InsVis: Integer;
 begin
-  if IsExpanded(AFile) then Exit;
-  if not (fsoList in FileSource.GetOperationsTypes) then Exit;
-  ChildrenPath := IncludeTrailingPathDelimiter(AFile.FSFile.FullPath);
+  APath := ALoader.FPaths[Index];
+  AFiles := TFiles(ALoader.FPaths.Objects[Index]);
 
-  AFiles := nil;
-  try
-    ListOp := FileSource.CreateListOperation(ChildrenPath) as TFileSourceListOperation;
-    if not Assigned(ListOp) then Exit;
-    try
-      ListOp.Execute;
-      if ListOp.Result = fsorFinished then
-        AFiles := ListOp.ReleaseFiles;
-    finally
-      ListOp.Free;
-    end;
-  except
-    // No permission or vanished directory: leave collapsed, no crash
-    FreeAndNil(AFiles);
+  I := FExpandedPaths.IndexOf(APath);
+  if I < 0 then Exit;  // collapsed while it was being listed
+
+  H := FHashedNames.Find(APath);  // keys are full paths
+  if (H < 0) or (AFiles = nil) then
+  begin
+    FExpandedPaths.Delete(I);
+    Exit;
   end;
-  if AFiles = nil then Exit;
+  AFile := TDisplayFile(FHashedNames.List[H]^.Data);
 
   NewFiles := TDisplayFiles.Create(False);
   try
@@ -218,13 +415,22 @@ begin
         Inc(InsVis);
       end;
     end;
-    FExpandedPaths.Add(AFile.FSFile.FullPath);
-    AddSubdirWatch(ChildrenPath);
+    AddSubdirWatch(IncludeTrailingPathDelimiter(APath));
   finally
     NewFiles.Free;  // does not own the display files
-    AFiles.Free;    // frees the listed files; we inserted clones
   end;
-  Notify([fvnFileSourceFileListUpdated, fvnDisplayFileListChanged]);
+end;
+
+procedure TTreeFileView.ExpandDirectory(AFile: TDisplayFile);
+var
+  Loader: TTreeChildrenLoader;
+begin
+  if IsExpanded(AFile) then Exit;
+  if not (fsoList in FileSource.GetOperationsTypes) then Exit;
+  FExpandedPaths.Add(AFile.FSFile.FullPath);
+  Loader := TTreeChildrenLoader.Create(FileSource, FGeneration);
+  Loader.FPaths.Add(AFile.FSFile.FullPath);
+  LoadChildren(Loader);
 end;
 
 procedure TTreeFileView.CollapseDirectory(AFile: TDisplayFile);
@@ -458,7 +664,7 @@ var
   Idx, StripLeft: Integer;
   R: TRect;
 begin
-  if Button = mbLeft then
+  if (Button = mbLeft) and not isLoadProcessing then
   begin
     dgPanel.MouseToCell(X, Y, ACol, ARow);
     Idx := dgPanel.CellToIndex(ACol, ARow);
@@ -536,49 +742,52 @@ end;
 
 procedure TTreeFileView.AfterChangePath;
 begin
+  // This can run in a background thread, where inherited returns when the new
+  // file list is already loaded: drop the old state first, in the GUI thread.
+  TThread.Synchronize(nil, @ClearExpandedPaths);
   inherited AfterChangePath;
-  if Assigned(FWatchedPaths) then
-    RemoveSubdirWatches(EmptyStr);
-  if Assigned(FExpandedPaths) then
-    FExpandedPaths.Clear;
-end;
-
-function CompareByDepth(List: TStringList; Index1, Index2: Integer): Integer;
-var
-  I, D1, D2: Integer;
-begin
-  D1 := 0;
-  D2 := 0;
-  for I := 1 to Length(List[Index1]) do
-    if List[Index1][I] = PathDelim then Inc(D1);
-  for I := 1 to Length(List[Index2]) do
-    if List[Index2][I] = PathDelim then Inc(D2);
-  Result := D1 - D2;
 end;
 
 procedure TTreeFileView.FileSourceFileListLoaded;
 var
   Saved: TStringList;
-  I, H: Integer;
+  Reloaded, Missing: TTreeChildrenLoader;
+  I, J: Integer;
 begin
   inherited FileSourceFileListLoaded;
-  // A fresh list from the worker has no expanded children: re-apply the
-  // saved expansion state (parents first, vanished directories dropped).
-  if (FExpandedPaths = nil) or (FExpandedPaths.Count = 0) then Exit;
+  Inc(FGeneration);
+  Reloaded := FReloadedChildren;
+  FReloadedChildren := nil;
+  Missing := nil;
   Saved := TStringList.Create;
   try
-    Saved.Assign(FExpandedPaths);
-    FExpandedPaths.Clear;
+    // A fresh list from the worker has no expanded children: re-apply the
+    // saved expansion state (parents first, vanished directories dropped).
+    if (FExpandedPaths = nil) or (FExpandedPaths.Count = 0) then Exit;
     RemoveSubdirWatches(EmptyStr);
+    Saved.Assign(FExpandedPaths);
     Saved.CustomSort(@CompareByDepth);
     for I := 0 to Saved.Count - 1 do
     begin
-      H := FHashedNames.Find(Saved[I]);  // keys are full paths
-      if H >= 0 then
-        ExpandDirectory(TDisplayFile(FHashedNames.List[H]^.Data));
+      if Assigned(Reloaded) then
+        J := Reloaded.FPaths.IndexOf(Saved[I])
+      else
+        J := -1;
+      if (J >= 0) and (Missing = nil) then
+        InsertChildren(Reloaded, J)
+      else
+      begin
+        // Expanded after the worker was started
+        if Missing = nil then
+          Missing := TTreeChildrenLoader.Create(FileSource, FGeneration);
+        Missing.FPaths.Add(Saved[I]);
+      end;
     end;
+    if Assigned(Missing) then
+      LoadChildren(Missing);
   finally
     Saved.Free;
+    Reloaded.Free;
   end;
 end;
 

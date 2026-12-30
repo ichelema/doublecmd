@@ -11,7 +11,12 @@
     directory, because view, edit and pack copy them to a temporary folder
     as TempRoot + Name and map them back from the list path;
   - files of different directories keep CurrentPath as list root;
-  - on the local file system the list root stays CurrentPath, as before.
+  - on the local file system the list root stays CurrentPath, as before;
+  - with lists loaded in threads a slow directory does not block the GUI
+    thread, neither when it is expanded nor when the view is reloaded;
+  - entering a directory from the tree does not re-apply the expansion of the
+    previous path to the new list;
+  - changing directories does not leak threads.
 
   Build and run from the repository root:
 
@@ -61,18 +66,24 @@ begin
   Result := IndexOfPath(View, FullPath) >= 0;
 end;
 
-procedure PressKey(View: TTreeFileView; const ActivePath: String; AKey: Word);
+procedure CheckActive(View: TTreeFileView; const ActivePath: String);
 var
-  Key: Word;
   Active: TFile;
 begin
-  View.SetActiveFile(ActivePath);
   Active := View.CloneActiveFile;
   try
     Check(Assigned(Active) and (Active.FullPath = ActivePath), 'cursor on ' + ActivePath);
   finally
     Active.Free;
   end;
+end;
+
+procedure PressKey(View: TTreeFileView; const ActivePath: String; AKey: Word);
+var
+  Key: Word;
+begin
+  View.SetActiveFilename(ActivePath);
+  CheckActive(View, ActivePath);
   Key := AKey;
   TTreeViewAccess(View).DoHandleKeyDown(Key, []);
 end;
@@ -137,7 +148,7 @@ begin
     Check(Listed(View, '/dir1/added.txt') and Listed(View, '/dir1/sub/deep.txt'),
       'reload of an expanded directory refreshes the tree');
 
-    View.SetActiveFile('/dir1/child.txt');
+    View.SetActiveFilename('/dir1/child.txt');
     CheckListRoot(View, '/dir1/', 1, 'active file in an expanded directory');
 
     Mark(View, '/dir1/child.txt');
@@ -147,7 +158,7 @@ begin
     CheckListRoot(View, '/', 3, 'selection across directories');
     View.MarkFiles(False);
 
-    View.SetActiveFile('/top.txt');
+    View.SetActiveFilename('/top.txt');
     CheckListRoot(View, '/', 1, 'active file in the current directory');
 
     PressKey(View, '/dir1', VK_LEFT);
@@ -164,6 +175,105 @@ begin
   end;
 end;
 
+{ Handles GUI messages until the view is idle and FullPath is (not) listed. }
+procedure WaitListed(View: TTreeFileView; const FullPath: String; Expected: Boolean;
+  const MessageText: String);
+var
+  Limit: QWord;
+begin
+  Limit := GetTickCount64 + 5000;
+  repeat
+    Application.ProcessMessages;
+    CheckSynchronize(5);
+    if (not View.isLoadProcessing) and (not View.isCreateWorkerWorking) and
+       (Listed(View, FullPath) = Expected) then
+      Exit;
+  until GetTickCount64 > Limit;
+  raise Exception.Create('timeout: ' + MessageText);
+end;
+
+function ThreadCount: Integer;
+var
+  Search: TSearchRec;
+begin
+  Result := 0;
+  if FindFirst('/proc/self/task/*', faDirectory, Search) = 0 then
+  repeat
+    if Search.Name[1] <> '.' then Inc(Result);
+  until FindNext(Search) <> 0;
+  FindClose(Search);
+end;
+
+procedure TestNonBlocking(const PluginPath: String);
+const
+  MaxBlocked = 300;  // the plugin needs 700 ms to list "slow"
+var
+  Form: TForm;
+  Notebook: TFileViewNotebook;
+  View: TTreeFileView;
+  Started: QWord;
+  I, Threads: Integer;
+begin
+  gListFilesInThread := True;
+  Form := TForm.CreateNew(nil);
+  try
+    Notebook := TFileViewNotebook.Create(Form, fpLeft);
+    View := TTreeFileView.Create(Notebook.AddPage,
+      TWfxPluginFileSource.Create(PluginPath, 'treeview_wfx'), '/', []);
+    WaitListed(View, '/slow', True, 'WFX root is listed in a thread');
+
+    Started := GetTickCount64;
+    PressKey(View, '/slow', VK_RIGHT);
+    Check(GetTickCount64 - Started < MaxBlocked, 'expanding does not block the GUI thread');
+    WaitListed(View, '/slow/inner.txt', True, 'slow directory expands');
+
+    PressKey(View, '/slow', VK_LEFT);
+    PressKey(View, '/slow', VK_RIGHT);
+    PressKey(View, '/slow', VK_LEFT);
+    Started := GetTickCount64;
+    repeat
+      Application.ProcessMessages;
+      CheckSynchronize(5);
+    until GetTickCount64 - Started > 1500;
+    Check(not Listed(View, '/slow/inner.txt'), 'collapsed while loading: stays collapsed');
+
+    PressKey(View, '/slow', VK_RIGHT);
+    WaitListed(View, '/slow/inner.txt', True, 'slow directory expands again');
+    View.SetActiveFilename('/slow/inner.txt');
+    Started := GetTickCount64;
+    View.Reload(True);
+    Application.ProcessMessages;
+    Check(GetTickCount64 - Started < MaxBlocked, 'reloading does not block the GUI thread');
+    WaitListed(View, '/slow/inner.txt', True, 'expansion survives a reload in a thread');
+    CheckActive(View, '/slow/inner.txt');
+
+    PressKey(View, '/dir1', VK_RIGHT);
+    WaitListed(View, '/dir1/sub', True, 'directory expands in a thread');
+    PressKey(View, '/dir1/sub', VK_RIGHT);
+    WaitListed(View, '/dir1/sub/deep.txt', True, 'nested directory expands in a thread');
+    View.ChooseFileInNewThread(View.DisplayFiles[IndexOfPath(View, '/dir1')]);
+    WaitListed(View, '/top.txt', False, 'enter a directory');
+    Check(ExcludeTrailingPathDelimiter(View.CurrentPath) = '/dir1', 'current path changed');
+    Check(Listed(View, '/dir1/sub') and not Listed(View, '/dir1/sub/deep.txt'),
+      'the new list is not expanded');
+    Check(not TTreeViewAccess(View).NeedsReload('/dir1/sub/'), 'expansion state is cleared');
+
+    Threads := ThreadCount;
+    for I := 1 to 20 do
+    begin
+      View.ChooseFileInNewThread(View.DisplayFiles[0]);  // '..'
+      WaitListed(View, '/top.txt', True, 'go to parent');
+      View.ChooseFileInNewThread(View.DisplayFiles[IndexOfPath(View, '/dir1')]);
+      WaitListed(View, '/top.txt', False, 'enter a directory again');
+    end;
+    Check(ThreadCount <= Threads + 2,
+      Format('no leaked threads: %d before, %d after', [Threads, ThreadCount]));
+  finally
+    Form.Free;
+    gListFilesInThread := False;
+  end;
+end;
+
 procedure TestFileSystem(const Root: String);
 var
   Form: TForm;
@@ -176,7 +286,7 @@ begin
     View := CreateView(Notebook, TFileSystemFileSource.GetFileSource, Root);
     PressKey(View, Root + 'dir1', VK_RIGHT);
     Check(Listed(View, Root + 'dir1' + PathDelim + 'child.txt'), 'local directory expands');
-    View.SetActiveFile(Root + 'dir1' + PathDelim + 'child.txt');
+    View.SetActiveFilename(Root + 'dir1' + PathDelim + 'child.txt');
     CheckListRoot(View, Root, 1, 'local list root stays CurrentPath');
   finally
     Form.Free;
@@ -197,7 +307,9 @@ begin
   Root := Scratch + 'wfxroot' + PathDelim;
   Check(not DirectoryExists(Root), 'scratch contains reserved test path ' + Root);
   Check(ForceDirectories(Root + 'dir1' + PathDelim + 'sub') and
-    ForceDirectories(Root + 'dir2'), 'create fixture directories');
+    ForceDirectories(Root + 'dir2') and ForceDirectories(Root + 'slow'),
+    'create fixture directories');
+  TouchFile(Root + 'slow' + PathDelim + 'inner.txt');
   TouchFile(Root + 'top.txt');
   TouchFile(Root + 'dir1' + PathDelim + 'child.txt');
   TouchFile(Root + 'dir1' + PathDelim + 'other.txt');
@@ -218,5 +330,6 @@ begin
 
   TestWfx(PluginPath, Root);
   TestFileSystem(Root);
+  TestNonBlocking(PluginPath);
   WriteLn('PASS: tree view on WFX regression');
 end.
