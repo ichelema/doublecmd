@@ -30,7 +30,7 @@ type
 implementation
 
 uses
-  LazUTF16, WSLCLClasses, WSStdCtrls;
+  LazUTF16, WSLCLClasses, WSControls, WSStdCtrls;
 
 const
   HookKeyPress = 'DC_HookKeyPress';
@@ -118,6 +118,11 @@ end;
 
 procedure Initialize;
 begin
+  // The ancestors must be registered first: LCL gives an unregistered ancestor
+  // the VMT buffer of its parent, and overflows it when the ancestor is
+  // registered later (under Wayland uQtWSControls has registered them already)
+  WSControls.RegisterControl;
+  WSControls.RegisterWinControl;
   WSStdCtrls.RegisterCustomComboBox;
   RegisterWSComponent(TCustomComboBox, TQtWSCustomComboBoxEx);
 end;
