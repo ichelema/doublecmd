@@ -119,6 +119,9 @@ type
     procedure onBGFinished(const task: TBGTask);
   public
     procedure background(const task: TBGTask);
+    // waits in the Main Thread until all the tasks are finished,
+    // executing the callbacks they synchronize to the Main Thread
+    procedure waitForAll;
   end;
 
 var
@@ -420,6 +423,22 @@ begin
   end;
 
   run();
+end;
+
+procedure TBGManager.waitForAll;
+  function isIdle: Boolean;
+  begin
+    _lock.Acquire;
+    try
+      Result:= (_list.Count = 0);
+    finally
+      _lock.Release;
+    end;
+  end;
+
+begin
+  while NOT isIdle do
+    CheckSynchronize( 20 );
 end;
 
 initialization

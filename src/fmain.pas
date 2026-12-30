@@ -1908,6 +1908,10 @@ begin
   TDriveWatcher.Finalize;
   DCDebug('Drive watcher finished');
 
+  // A file view cannot be destroyed while a background task is loading it,
+  // and the task may be waiting for the main thread.
+  BGManager.waitForAll;
+
   // Close all tabs.
   CloseNotebook(LeftTabs);
   CloseNotebook(RightTabs);

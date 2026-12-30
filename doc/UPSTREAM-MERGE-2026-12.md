@@ -47,8 +47,10 @@ Check these first on the next merge (`git diff origin/master -- <file>`).
   Added with the second merge (below): a virtual `AddWorker` and
   `GetFileListBuilderClass` in `ufileview.pas`, `TFileListBuilderClass` in
   `ufileviewworker.pas`, the tree exclusion in `DoColumnsView`.
-- **NonBlocking:** `TBGManager.background` in `src/uthreadcoordinator.pas`
-  frees its threads (upstream leaks one per task, below).
+- **NonBlocking:** `TBGManager` in `src/uthreadcoordinator.pas` frees its
+  threads, and `TfrmMain.FormDestroy` waits for them (`waitForAll`).
+- **Qt6 combo box:** `src/platform/unix/qt6/uqtwsstdctrls.pas` registers the
+  ancestors of `TCustomComboBox` first.
 - **Qt6/Wayland:** asynchronous drop in `src/fmain.pas`, no hints in
   `src/foptions.{pas,lfm}`, doubled text in `src/ftreeviewmenu.{pas,lfm}`
   and `src/fileviews/ufileviewheader.pas` (Kvantum).
@@ -177,18 +179,34 @@ Git merged `utreefileview.pas` without conflicts, but it was no longer correct:
 - Watches of expanded directories were not removed when the view had already
   switched to another file source, such as an archive.
 
-### Upstream thread leak
+### Upstream defects fixed here
 
-`TBGManager` never freed its `TBGThread` objects. A task started from a
-background thread runs there, and its own thread stayed suspended forever:
-one more thread for every `..`. Not reported upstream yet.
+None of them is reported upstream yet.
+
+- **Thread leak:** `TBGManager` never freed its `TBGThread` objects. A task
+  started from a background thread runs there, and its own thread stayed
+  suspended forever: one more thread for every `..`.
+- **Crash at startup on X11** (`c9481932c`): `uQtWSStdCtrls` registered
+  `TCustomComboBox` before `TControl` and `TWinControl`. LCL gives an
+  unregistered ancestor the VMT buffer of its parent and overflows it when the
+  ancestor is registered later: "corrupted size vs. prev_size" at every start.
+  Under Wayland `uQtWSControls` registers both first, which hides the defect.
+- **Closing while a panel is loading:** the main form destroyed the views while
+  a background task was using them: "FileView is destroyed while loading file
+  list!" (exit code 217), or a deadlock with the task waiting for the GUI
+  thread. The main form now waits for the tasks, running their callbacks.
 
 ### Validation
 
-Same environment and commands as above. All regression programs pass, except
-the known `fileview_saved_path_regression`. `treeview_wfx_regression` now also
-covers lists loaded in threads (slow directory, reload, change of directory,
-leaked threads) and fails with the previous `utreefileview.pas`. Not covered:
-a real SFTP server.
+Linux x86-64, Free Pascal 3.2.4, Lazarus 4.8, Qt 6.12.1, commands as above.
+All regression programs pass, except the known `fileview_saved_path_regression`.
+`treeview_wfx_regression` now also covers lists loaded in threads (slow
+directory, reload, change of directory, leaked threads) and fails with the
+previous `utreefileview.pas`.
+
+The regression programs do not include `doublecmd.lpr` and missed the startup
+crash: run the release binary too. It was driven with `xdotool` under Xvfb
+(change of directory, tree view, reload), and closed during a listing of the
+test plugin with a longer `SlowDelay`. Not covered: a real SFTP server.
 
 `SetActiveFile(String)` is now `SetActiveFilename`: two tests were adapted.
