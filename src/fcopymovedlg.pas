@@ -406,7 +406,7 @@ begin
   ClientWidth := pnlOptions.Width + ChildSizing.LeftRightSpacing * 2;
   pnlOptions.Anchors := pnlOptions.Anchors + [akRight];
   MoveToDefaultPosition;
-  Constraints.MinWidth := 0;
+  Constraints.MinWidth := Width;  // see UpdateSize
 end;
 
 procedure TfrmCopyDlg.btnSaveOptionsClick(Sender: TObject);
@@ -471,12 +471,18 @@ begin
 end;
 
 procedure TfrmCopyDlg.UpdateSize;
+var
+  AHeight: Integer;
 begin
   if pnlOptions.Visible then
-    Self.Height := pnlOptions.Top + pnlOptions.Height +
-                   pnlOptions.BorderSpacing.Top + pnlOptions.BorderSpacing.Bottom
+    AHeight := pnlOptions.Top + pnlOptions.Height +
+               pnlOptions.BorderSpacing.Top + pnlOptions.BorderSpacing.Bottom
   else
-    Self.Height := pnlOptions.Top;
+    AHeight := pnlOptions.Top;
+  // A Wayland compositor can ignore the new size of a visible window (Hyprland
+  // does), leaving the options out of sight, but it respects the minimum size.
+  Constraints.MinHeight := AHeight;
+  Self.Height := AHeight;
 end;
 
 function TfrmCopyDlg.getFilesAtPath(
